@@ -1,0 +1,484 @@
+/**
+ * Render a `TitleTemplate` (with field bindings) onto a 2D canvas.
+ *
+ * Layer order matches the `drawTitle` semantics: shapes and images first,
+ * text on top — except here each layer can have its own rect, opacity and
+ * animation, instead of being inferred from `position`/`align`/`background`.
+ *
+ * The runtime fills `{{text}}`, `{{subtext}}`, `{{tag}}`, `{{color}}` etc.
+ * placeholders from the `bindings` argument. Any image slot whose field is
+ * empty falls back to its placeholder colour + caption.
+ */
+
+import type {
+  TitleAnimationType,
+  TitleFieldKey,
+  TitleTemplate,
+  TitleTemplateLayer,
+  TitleLayerAnimation
+} from '@shared/types'
+
+export interface TitleTemplateBindings {
+  text?: string
+  subtext?: string
+  tag?: string
+  logoFilePath?: string
+  imageFilePath?: string
+  color?: string
+  color2?: string
+  background?: string
+  fontSize?: number
+  /** Live ticker positions: maps layer id → scroll offset in px. */
+  tickerOffsets?: Map<string, number>
+  /** Live animation progress: maps layer id → 0..1 progress (0 = hidden, 1 = shown).
+   *  When absent, layers render fully shown. */
+  animationProgress?: Map<string, number>
+}
+
+/**
+ * Resolve a `{{placeholder}}` template against the bindings. Unknown
+ * placeholders are left untouched so the operator can see they are missing.
+ */
+export function expandPlaceholders(
+  template: string,
+  bindings: TitleTemplateBindings
+): string {
+  return template
+    .replace(/\{\{text\}\}/gi, bindings.text ?? '')
+    .replace(/\{\{subtext\}\}/gi, bindings.subtext ?? '')
+    .replace(/\{\{tag\}\}/gi, bindings.tag ?? '')
+    .replace(/\{\{color\}\}/gi, bindings.color ?? '')
+    .replace(/\{\{color2\}\}/gi, bindings.color2 ?? '')
+    .replace(/\{\{background\}\}/gi, bindings.background ?? '')
+}
+
+function animationTransform(
+  animation: TitleLayerAnimation | undefined,
+  progress: number | undefined,
+  rect: { x: number; y: number; width: number; height: number }
+): { dx: number; dy: number; scale: number; alpha: number } {
+  if (!animation || animation.type === 'none') {
+    return { dx: 0, dy: 0, scale: 1, alpha: 1 }
+  }
+  const t = clamp01(progress ?? 1)
+  const eased = applyEasing(t, animation.easing)
+  const heightPx = rect.height * 1080
+  const widthPx = rect.width * 1920
+  switch (animation.type as TitleAnimationType) {
+    case 'fade':
+      return { dx: 0, dy: 0, scale: 1, alpha: eased }
+    case 'slideUp':
+      return { dx: 0, dy: (1 - eased) * heightPx, scale: 1, alpha: eased }
+    case 'slideDown':
+      return { dx: 0, dy: -(1 - eased) * heightPx, scale: 1, alpha: eased }
+    case 'slideLeft':
+      return { dx: (1 - eased) * widthPx, dy: 0, scale: 1, alpha: eased }
+    case 'slideRight':
+      return { dx: -(1 - eased) * widthPx, dy: 0, scale: 1, alpha: eased }
+    case 'scale':
+      return { dx: 0, dy: 0, scale: 0.5 + 0.5 * eased, alpha: eased }
+    case 'typewriter':
+      // Caller is expected to clip text by progress; transform is identity.
+      return { dx: 0, dy: 0, scale: 1, alpha: 1 }
+    default:
+      return { dx: 0, dy: 0, scale: 1, alpha: 1 }
+  }
+}
+
+function applyEasing(t: number, easing: TitleLayerAnimation['easing']): number {
+  switch (easing) {
+    case 'linear':
+      return t
+    case 'ease':
+      return t * t * (3 - 2 * t)
+    case 'easeIn':
+      return t * t
+    case 'easeOut':
+      return 1 - (1 - t) * (1 - t)
+    case 'easeInOut':
+      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2
+    default:
+      return t
+  }
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 1
+  return Math.max(0, Math.min(1, v))
+}
+
+/** Round-rect helper (matches producers.ts so the rendering is identical). */
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2))
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.lineTo(x + w - radius, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
+  ctx.lineTo(x + w, y + h - radius)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
+  ctx.lineTo(x + radius, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
+  ctx.lineTo(x, y + radius)
+  ctx.quadraticCurveTo(x, y, x + radius, y)
+  ctx.closePath()
+}
+
+/** Cache of loaded image assets keyed by file path, so we don't re-decode every frame. */
+const imageCache = new Map<string, HTMLImageElement | null>()
+
+function loadImage(filePath: string): HTMLImageElement | null {
+  if (imageCache.has(filePath)) return imageCache.get(filePath) ?? null
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.onload = (): void => {
+    imageCache.set(filePath, img)
+  }
+  img.onerror = (): void => {
+    imageCache.set(filePath, null)
+  }
+  // Electron's renderer can reference local files via the file:// protocol.
+  // When the path is absolute we prefix with file:// so the <img> can load it.
+  try {
+    img.src = filePath.startsWith('http') || filePath.startsWith('file')
+      ? filePath
+      : `file://${filePath.replace(/\\/g, '/')}`
+  } catch {
+    imageCache.set(filePath, null)
+    return null
+  }
+  return null
+}
+
+/**
+ * Pre-warm the image cache. Renderer should call this once after the
+ * designer picks a file so the very first frame isn't blank.
+ */
+export function primeImageCache(filePath: string): void {
+  loadImage(filePath)
+}
+
+export function renderTitleTemplate(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  templateDef: TitleTemplate,
+  bindings: TitleTemplateBindings,
+  timeMs: number
+): void {
+  ctx.clearRect(0, 0, width, height)
+  const scaleX = width / templateDef.width
+  const scaleY = height / templateDef.height
+
+  for (const layer of templateDef.layers) {
+    if (!layer.visible) continue
+    const progress = bindings.animationProgress?.get(layer.id)
+    const transform = animationTransform(layer.animation, progress, layer.rect)
+    if (transform.alpha <= 0.001) continue
+
+    ctx.save()
+    ctx.globalAlpha = layer.opacity * transform.alpha
+
+    // Anchor on the layer's centre so rotation/scale pivot nicely.
+    const lx = layer.rect.x * width
+    const ly = layer.rect.y * height
+    const lw = layer.rect.width * width
+    const lh = layer.rect.height * height
+    const cx = lx + lw / 2 + transform.dx * scaleX
+    const cy = ly + lh / 2 + transform.dy * scaleY
+    if (layer.rotation !== 0 || transform.scale !== 1) {
+      ctx.translate(cx, cy)
+      ctx.rotate((layer.rotation * Math.PI) / 180)
+      ctx.scale(transform.scale, transform.scale)
+      ctx.translate(-cx, -cy)
+    } else if (transform.dx !== 0 || transform.dy !== 0) {
+      ctx.translate(transform.dx * scaleX, transform.dy * scaleY)
+    }
+
+    switch (layer.data.kind) {
+      case 'shape':
+        drawShape(ctx, layer, lx, ly, lw, lh, bindings)
+        break
+      case 'text':
+        drawText(ctx, layer, lx, ly, lw, lh, bindings, timeMs, scaleX, scaleY, progress)
+        break
+      case 'image':
+        drawImage(ctx, layer, lx, ly, lw, lh, bindings)
+        break
+    }
+    ctx.restore()
+  }
+}
+
+/* ------------------------------------------------------- shape/image/text */
+
+function resolveColor(
+  staticColour: string,
+  field: TitleFieldKey | undefined,
+  bindings: TitleTemplateBindings
+): string {
+  if (!field) return staticColour
+  if (field === 'color' && bindings.color) return bindings.color
+  if (field === 'color2' && bindings.color2) return bindings.color2
+  if (field === 'background' && bindings.background) return bindings.background
+  return staticColour
+}
+
+function drawShape(
+  ctx: CanvasRenderingContext2D,
+  layer: TitleTemplateLayer,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number,
+  bindings: TitleTemplateBindings
+): void {
+  const data = layer.data
+  if (data.kind !== 'shape') return
+  const fill = resolveColor(data.fill, data.fillField, bindings)
+  ctx.fillStyle = fill
+  switch (data.shape) {
+    case 'rectangle':
+      ctx.fillRect(lx, ly, lw, lh)
+      break
+    case 'rounded':
+      roundRectPath(ctx, lx, ly, lw, lh, data.cornerRadius ?? 8)
+      ctx.fill()
+      break
+    case 'pill':
+      roundRectPath(ctx, lx, ly, lw, lh, Math.min(lw, lh) / 2)
+      ctx.fill()
+      break
+    case 'line':
+      ctx.fillRect(lx, ly + lh / 2 - Math.max(1, (data.strokeWidth ?? 1) / 2), lw, data.strokeWidth ?? 1)
+      break
+    case 'banner':
+      // 10% notch at the right edge — a flag-style banner.
+      ctx.beginPath()
+      ctx.moveTo(lx, ly)
+      ctx.lineTo(lx + lw - lh * 0.6, ly)
+      ctx.lineTo(lx + lw, ly + lh / 2)
+      ctx.lineTo(lx + lw - lh * 0.6, ly + lh)
+      ctx.lineTo(lx, ly + lh)
+      ctx.closePath()
+      ctx.fill()
+      break
+    case 'bracket': {
+      // Small corner-bracket frame around the rectangle.
+      const inset = Math.min(lw, lh) * 0.08
+      const bracket = (x1: number, y1: number, x2: number, y2: number): void => {
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+      }
+      const prev = ctx.strokeStyle
+      ctx.strokeStyle = fill
+      ctx.lineWidth = Math.max(2, inset / 2)
+      bracket(lx, ly, lx + inset, ly)
+      bracket(lx, ly, lx, ly + inset)
+      bracket(lx + lw, ly, lx + lw - inset, ly)
+      bracket(lx + lw, ly, lx + lw, ly + inset)
+      bracket(lx, ly + lh, lx + inset, ly + lh)
+      bracket(lx, ly + lh, lx, ly + lh - inset)
+      bracket(lx + lw, ly + lh, lx + lw - inset, ly + lh)
+      bracket(lx + lw, ly + lh, lx + lw, ly + lh - inset)
+      ctx.strokeStyle = prev
+      break
+    }
+  }
+  if (data.stroke && data.strokeWidth) {
+    ctx.strokeStyle = data.stroke
+    ctx.lineWidth = data.strokeWidth
+    ctx.strokeRect(lx, ly, lw, lh)
+  }
+}
+
+function drawText(
+  ctx: CanvasRenderingContext2D,
+  layer: TitleTemplateLayer,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number,
+  bindings: TitleTemplateBindings,
+  _timeMs: number,
+  scaleX: number,
+  scaleY: number,
+  progress: number | undefined
+): void {
+  const data = layer.data
+  if (data.kind !== 'text') return
+  const content = expandPlaceholders(data.template, bindings)
+  const colour = resolveColor(data.color, data.colorField, bindings)
+  const fontSize = (bindings.fontSize ?? data.fontSize) * scaleY
+  const paddingX = data.paddingX * scaleX
+  void data.paddingY // reserved for multi-line layout
+  const style = data.italic ? 'italic ' : ''
+  ctx.font = `${style}${data.fontWeight} ${fontSize}px ${data.fontFamily}`
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = data.align
+
+  const x =
+    data.align === 'left'
+      ? lx + paddingX
+      : data.align === 'right'
+        ? lx + lw - paddingX
+        : lx + lw / 2
+  const y = ly + lh / 2
+
+  if (data.shadow) {
+    ctx.shadowColor = data.shadow.color
+    ctx.shadowBlur = data.shadow.blur * Math.max(scaleX, scaleY)
+    ctx.shadowOffsetX = data.shadow.offsetX * scaleX
+    ctx.shadowOffsetY = data.shadow.offsetY * scaleY
+  }
+
+  // Optional per-text background (the "card" around a single text layer).
+  if (data.background) {
+    ctx.save()
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    ctx.shadowOffsetX = 0
+    ctx.shadowOffsetY = 0
+    ctx.fillStyle = data.background
+    roundRectPath(ctx, lx, ly, lw, lh, 6 * scaleX)
+    ctx.fill()
+    ctx.restore()
+  }
+
+  if (data.stroke && data.stroke.width > 0) {
+    ctx.strokeStyle = data.stroke.color
+    ctx.lineWidth = data.stroke.width * scaleX
+    ctx.lineJoin = 'round'
+    ctx.strokeText(content, x, y)
+  }
+
+  // Ticker scroll: shift the entire text horizontally by the cached offset.
+  // Letter spacing is approximated via character spacing on supported browsers.
+  ctx.fillStyle = colour
+
+  if (data.ticker) {
+    // Render the full text twice so the seam disappears. The caller updates
+    // bindings.tickerOffsets each frame; we trust it here.
+    const scroll = bindings.tickerOffsets?.get(layer.id) ?? 0
+    const cycle = ctx.measureText(content).width + 80 * scaleX
+    let startX = (data.align === 'left' ? lx + lw : x) - (scroll % cycle)
+    if (data.align === 'left') {
+      while (startX > lx - cycle) startX -= cycle
+    } else {
+      while (startX < lx + lw + cycle) startX += cycle
+    }
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(lx, ly, lw, lh)
+    ctx.clip()
+    let drawX = startX
+    // Draw enough copies to fill the visible width.
+    const safety = 6
+    let i = 0
+    while (i < safety) {
+      ctx.fillText(content, drawX, y)
+      if (data.align === 'left') {
+        drawX += cycle
+      } else {
+        drawX -= cycle
+      }
+      i++
+    }
+    ctx.restore()
+  } else if (layer.animation?.type === 'typewriter' && progress !== undefined) {
+    const chars = Math.max(0, Math.floor(content.length * clamp01(progress)))
+    ctx.fillText(content.slice(0, chars), x, y)
+  } else {
+    ctx.fillText(content, x, y)
+  }
+
+  ctx.shadowColor = 'transparent'
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetX = 0
+  ctx.shadowOffsetY = 0
+}
+
+function drawImage(
+  ctx: CanvasRenderingContext2D,
+  layer: TitleTemplateLayer,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number,
+  bindings: TitleTemplateBindings
+): void {
+  const data = layer.data
+  if (data.kind !== 'image') return
+  const filePath =
+    (data.filePathField === 'logoFilePath' ? bindings.logoFilePath : undefined) ??
+    (data.filePathField === 'imageFilePath' ? bindings.imageFilePath : undefined) ??
+    data.defaultFilePath
+  const img = filePath ? loadImage(filePath) : null
+  ctx.fillStyle = data.placeholderColor
+  ctx.fillRect(lx, ly, lw, lh)
+  if (img && img.complete && img.naturalWidth > 0) {
+    if (data.preserveAspectRatio) {
+      // Letterbox the image inside the layer's rect.
+      const layerRatio = lw / lh
+      const imgRatio = img.naturalWidth / img.naturalHeight
+      let drawW = lw
+      let drawH = lh
+      if (imgRatio > layerRatio) {
+        drawH = lw / imgRatio
+      } else {
+        drawW = lh * imgRatio
+      }
+      const drawX = lx + (lw - drawW) / 2
+      const drawY = ly + (lh - drawH) / 2
+      ctx.drawImage(img, drawX, drawY, drawW, drawH)
+    } else {
+      ctx.drawImage(img, lx, ly, lw, lh)
+    }
+  } else if (data.placeholderText) {
+    ctx.fillStyle = '#94a3b8'
+    ctx.font = `700 ${Math.min(lw, lh) * 0.18}px "Segoe UI", sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(data.placeholderText, lx + lw / 2, ly + lh / 2)
+  }
+}
+
+/**
+ * Compute per-layer ticker offsets for the given time. Returns a fresh map
+ * the renderer can pass into `bindings.tickerOffsets`. Animations are also
+ * computed here (group animation overrides any per-layer delay).
+ */
+export function computeRuntimeState(
+  templateDef: TitleTemplate,
+  timeMs: number
+): TitleTemplateBindings {
+  const tickerOffsets = new Map<string, number>()
+  const animationProgress = new Map<string, number>()
+  const groupAnim = templateDef.groupAnimation
+  const elapsedSinceStart = timeMs
+  for (const layer of templateDef.layers) {
+    const layerAnim = layer.animation
+    const anim = layerAnim ?? groupAnim
+    if (anim && anim.type !== 'none') {
+      const local = Math.max(0, elapsedSinceStart - (anim.delayMs ?? 0))
+      const progress = clamp01(local / Math.max(1, anim.durationMs))
+      animationProgress.set(layer.id, progress)
+    } else {
+      animationProgress.set(layer.id, 1)
+    }
+    if (layer.data.kind === 'text' && layer.data.ticker) {
+      const speed = (layer.data.tickerSpeed ?? 140) * (templateDef.height / 1080)
+      const offset = (elapsedSinceStart * 0.001 * speed) % 100000
+      tickerOffsets.set(layer.id, offset)
+    }
+  }
+  return { tickerOffsets, animationProgress }
+}

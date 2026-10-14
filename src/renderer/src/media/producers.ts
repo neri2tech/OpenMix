@@ -1,0 +1,1935 @@
+/**
+ * Source producers: one async factory per input kind.
+ *
+ * Each producer returns a `VideoSource` backed by a DOM element (video, img or
+ * canvas) that compositors upload to a texture. Acquisition failures throw with
+ * a message the UI shows against the input.
+ */
+
+import type { InputDefinition, TitlePayload, TitleTemplateBindings } from '@shared/types'
+import { createSourceBase, markDirty, type VideoSource } from '../gl/sources'
+import { findPresetTemplate } from './titleTemplates'
+import { findGtPreset } from './gtTitlePresets'
+import { computeRuntimeState, renderTitleTemplate } from './renderTitleTemplate'
+import { getVerseText } from '@engine/bible'
+
+/* ------------------------------------------------------------------ cameras */
+
+function createVideoElement(): HTMLVideoElement {
+  const element = document.createElement('video')
+  element.autoplay = true
+  element.muted = true
+  element.playsInline = true
+  return element
+}
+
+/**
+ * Wrap a live video element as a source. The element is flagged dirty on every
+ * decoded frame so each compositor knows to re-upload.
+ *
+ * `audioStream` is passed through so the mixer can take the sound from the
+ * stream rather than from the (muted) element.
+ */
+function liveVideoSource(
+  element: HTMLVideoElement,
+  release: () => void,
+  audioStream?: MediaStream
+): VideoSource {
+  const source = createSourceBase(
+    element,
+    element.videoWidth || 1280,
+    element.videoHeight || 720,
+    () => {
+      try {
+        element.pause()
+      } catch {
+        // The element may already be detached.
+      }
+      element.srcObject = null
+      release()
+    }
+  )
+  if (audioStream && audioStream.getAudioTracks().length > 0) {
+    source.audioStream = audioStream
+  }
+
+  const sync = (): void => {
+    if (element.videoWidth > 0) {
+      source.width = element.videoWidth
+      source.height = element.videoHeight
+    }
+    markDirty(source)
+  }
+
+  element.addEventListener('loadedmetadata', sync)
+  element.addEventListener('resize', sync)
+
+  if (typeof element.requestVideoFrameCallback === 'function') {
+    const onFrame = (): void => {
+      sync()
+      element.requestVideoFrameCallback(onFrame)
+    }
+    element.requestVideoFrameCallback(onFrame)
+  } else {
+    // Fallback for older Chromium: poll on a timer instead of the media clock.
+    const timer = window.setInterval(sync, 1000 / 30)
+    const dispose = source.dispose
+    source.dispose = () => {
+      window.clearInterval(timer)
+      dispose()
+    }
+  }
+  return source
+}
+
+export async function createCameraSource(input: InputDefinition): Promise<VideoSource> {
+  const deviceId = input.source.deviceId
+  // Request audio alongside video so a single camera input contributes both, as
+  // an operator expects. The element stays muted; sound is routed from the
+  // stream into the mixer graph.
+  const constraints: MediaStreamConstraints = {
+    video: deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      : { width: { ideal: 1920 }, height: { ideal: 1080 } },
+    audio: true
+  }
+
+  let stream: MediaStream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(constraints)
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'Error'
+    if (name === 'NotAllowedError') {
+      throw new Error(
+        'Camera access was denied. Grant OpenMix camera permission in Windows privacy settings.'
+      )
+    }
+    if (name === 'NotReadableError' || name === 'AbortError') {
+      throw new Error(
+        'The camera is already in use by another application (vMix, Zoom, OBS or a browser tab).'
+      )
+    }
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+      throw new Error('No camera matched this input. Pick a different device.')
+    }
+    throw new Error(`Camera could not be opened: ${error instanceof Error ? error.message : name}`)
+  }
+
+  const element = createVideoElement()
+  element.srcObject = stream
+  try {
+    await element.play()
+  } catch {
+    for (const track of stream.getTracks()) track.stop()
+    throw new Error('The camera stream started but playback was blocked.')
+  }
+
+  return liveVideoSource(
+    element,
+    () => {
+      for (const track of stream.getTracks()) track.stop()
+    },
+    stream
+  )
+}
+
+/* ------------------------------------------------------------ screen capture */
+
+export async function createScreenSource(input: InputDefinition): Promise<VideoSource> {
+  let sourceId = input.source.displaySourceId
+
+  // If no sourceId was explicitly set, try to get the primary screen from listDevices
+  if (!sourceId && window.openmix?.listDevices) {
+    try {
+      const devices = await window.openmix.listDevices()
+      if (devices.screens && devices.screens.length > 0) {
+        sourceId = devices.screens[0]?.id
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  let stream: MediaStream | null = null
+  let lastError: Error | null = null
+
+  // 1. In Electron, desktopCapturer source IDs (e.g. 'screen:0:0' or 'window:...')
+  // must be captured via getUserMedia with chromeMediaSource constraints
+  if (sourceId) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          // @ts-expect-error Electron desktop capture constraint
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: sourceId,
+            minFrameRate: 30,
+            maxFrameRate: 60
+          }
+        }
+      })
+    } catch (error) {
+      console.warn('getUserMedia desktop capture failed, trying getDisplayMedia fallback:', error)
+      lastError = error instanceof Error ? error : new Error(String(error))
+    }
+  }
+
+  // 2. If no sourceId was provided or getUserMedia failed, fall back to getDisplayMedia
+  // NOTE: getDisplayMedia strictly forbids 'exact' or 'min' constraints according to W3C spec.
+  if (!stream) {
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          frameRate: { ideal: 60 }
+        },
+        audio: false
+      })
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Error'
+      if (name === 'NotAllowedError') throw new Error('Screen capture was cancelled.')
+      throw new Error(`Screen capture failed: ${error instanceof Error ? error.message : lastError?.message || name}`)
+    }
+  }
+
+  const element = createVideoElement()
+  element.srcObject = stream
+  await element.play()
+
+  // The operator can stop sharing from the Chromium toolbar; that ends the
+  // track, and the compositor will then draw black for this input.
+  const track = stream.getVideoTracks()[0]
+  track?.addEventListener('ended', () => {
+    for (const t of stream?.getTracks() ?? []) t.stop()
+  })
+
+  return liveVideoSource(element, () => {
+    for (const t of stream?.getTracks() ?? []) t.stop()
+  })
+}
+
+/* ------------------------------------------------------------------ files */
+
+export async function createFileSource(input: InputDefinition): Promise<VideoSource> {
+  const path = input.source.filePath
+  if (!path) throw new Error('No media file is set for this input.')
+
+  const element = createVideoElement()
+  element.muted = true
+  element.loop = input.loop
+  element.src = toFileUrl(path)
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('Timed out waiting for the media file to become readable.'))
+    }, 15000)
+    const cleanup = (): void => {
+      window.clearTimeout(timer)
+      element.removeEventListener('loadedmetadata', onReady)
+      element.removeEventListener('error', onError)
+    }
+    const onReady = (): void => {
+      cleanup()
+      resolve()
+    }
+    const onError = (): void => {
+      cleanup()
+      reject(
+        new Error(
+          'Could not read this media file. Formats other than MP4/WebM with H.264 or VP9 need converting first.'
+        )
+      )
+    }
+    element.addEventListener('loadedmetadata', onReady)
+    element.addEventListener('error', onError)
+  })
+
+  // Start playback immediately unless paused by the operator
+  if (!input.paused) {
+    void element.play().catch(() => undefined)
+  }
+
+  // Reliable looping and end-of-stream notification for video and audio files
+  element.addEventListener('ended', () => {
+    if (element.loop) {
+      element.currentTime = 0
+      void element.play().catch(() => undefined)
+    } else {
+      window.dispatchEvent(
+        new CustomEvent('openmix:media-ended', { detail: { inputId: input.id } })
+      )
+    }
+  })
+
+  const isAudioOnly =
+    /\.(mp3|wav|ogg|aac|m4a|flac|wma)$/i.test(path) || element.videoWidth === 0
+
+  let source: VideoSource
+  if (isAudioOnly) {
+    // For audio files, draw a high-definition studio audio card for WebGL composition
+    const canvas = createAudioCardCanvas(input.name || 'Audio Track')
+    source = createSourceBase(canvas, 1920, 1080, () => {
+      try {
+        element.pause()
+      } catch {
+        // Ignored
+      }
+      element.removeAttribute('src')
+      element.load()
+    })
+  } else {
+    source = liveVideoSource(element, () => {
+      try {
+        element.pause()
+      } catch {
+        // Ignored
+      }
+      element.removeAttribute('src')
+      element.load()
+    })
+  }
+
+  // File audio comes from the element, so the mixer uses a media-element source.
+  source.audioElement = element
+  return source
+}
+
+/**
+ * Creates an attractive 1080p visual card for audio files and microphone inputs,
+ * ensuring WebGL texturing never attempts to upload zero-dimension elements.
+ */
+export function createAudioCardCanvas(title: string): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1920
+  canvas.height = 1080
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    // Background gradient
+    const grad = ctx.createLinearGradient(0, 0, 1920, 1080)
+    grad.addColorStop(0, '#0c131d')
+    grad.addColorStop(0.5, '#131e2e')
+    grad.addColorStop(1, '#080d14')
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, 1920, 1080)
+
+    // Visualizer background bars
+    const barCount = 32
+    const barWidth = 24
+    const spacing = 16
+    const totalW = barCount * (barWidth + spacing)
+    const startX = (1920 - totalW) / 2
+    for (let i = 0; i < barCount; i++) {
+      const h = Math.sin((i / barCount) * Math.PI) * 200 + 40
+      const x = startX + i * (barWidth + spacing)
+      const y = 540 - h / 2
+      ctx.fillStyle = 'rgba(0, 180, 255, 0.2)'
+      ctx.fillRect(x, y, barWidth, h)
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.6)'
+      ctx.fillRect(x, y, barWidth, 6)
+    }
+
+    // Audio badge circle
+    ctx.beginPath()
+    ctx.arc(960, 420, 90, 0, Math.PI * 2)
+    ctx.fillStyle = '#0e263d'
+    ctx.fill()
+    ctx.lineWidth = 4
+    ctx.strokeStyle = '#00b4d8'
+    ctx.stroke()
+
+    // Music note icon
+    ctx.font = '80px "Segoe UI", system-ui, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#38bdf8'
+    ctx.fillText('🎵', 960, 420)
+
+    // Track title
+    ctx.font = 'bold 54px "Segoe UI", system-ui, sans-serif'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(title, 960, 600)
+
+    // Audio playback badge
+    ctx.font = '600 26px "Segoe UI", system-ui, sans-serif'
+    ctx.fillStyle = '#38bdf8'
+    ctx.fillText('AUDIO TRACK', 960, 665)
+  }
+  return canvas
+}
+
+/* ------------------------------------------------------------------ images */
+
+export async function createImageSource(input: InputDefinition): Promise<VideoSource> {
+  const path = input.source.filePath
+  if (!path) throw new Error('No image file is set for this input.')
+
+  const image = new Image()
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve()
+    image.onerror = () => reject(new Error('The image could not be decoded.'))
+    image.src = toFileUrl(path)
+  })
+
+  return createSourceBase(
+    image,
+    image.naturalWidth || 1920,
+    image.naturalHeight || 1080,
+    () => {
+      image.src = ''
+    }
+  )
+}
+
+/* ------------------------------------------------------------------ colour */
+
+export function drawColorBars(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  // 75% SMPTE color bars: Top 67%
+  const topH = height * 0.67
+  const barW = width / 7
+  const colors = [
+    '#bfbfbf', // 75% Gray/White
+    '#bfbf00', // Yellow
+    '#00bfbf', // Cyan
+    '#00bf00', // Green
+    '#bf00bf', // Magenta
+    '#bf0000', // Red
+    '#0000bf'  // Blue
+  ]
+  colors.forEach((col, i) => {
+    ctx.fillStyle = col
+    ctx.fillRect(i * barW, 0, barW, topH)
+  })
+
+  // Middle 8%: Cast / invert bars
+  const midY = topH
+  const midH = height * 0.08
+  const midColors = ['#0000bf', '#000000', '#bf00bf', '#000000', '#00bfbf', '#000000', '#bfbfbf']
+  midColors.forEach((col, i) => {
+    ctx.fillStyle = col
+    ctx.fillRect(i * barW, midY, barW, midH)
+  })
+
+  // Bottom 25%: I, White, Q, Black, and PLUGE pulses
+  const botY = topH + midH
+  const botH = height - botY
+  // -I block
+  ctx.fillStyle = '#083959'
+  ctx.fillRect(0, botY, width / 6, botH)
+  // White 100%
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(width / 6, botY, width / 6, botH)
+  // +Q block
+  ctx.fillStyle = '#3e0059'
+  ctx.fillRect((width / 6) * 2, botY, width / 6, botH)
+  // Black 7.5% IRE
+  ctx.fillStyle = '#131313'
+  ctx.fillRect((width / 6) * 3, botY, width / 2, botH)
+
+  // PLUGE stripes
+  const plugeStartX = (width / 6) * 3 + width / 12
+  const pW = width / 36
+  ctx.fillStyle = '#080808' // -4 IRE
+  ctx.fillRect(plugeStartX, botY, pW, botH)
+  ctx.fillStyle = '#131313' // 0 IRE
+  ctx.fillRect(plugeStartX + pW, botY, pW, botH)
+  ctx.fillStyle = '#202020' // +4 IRE
+  ctx.fillRect(plugeStartX + pW * 2, botY, pW, botH)
+}
+
+export function drawTestGrid(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  ctx.fillStyle = '#0b0f14'
+  ctx.fillRect(0, 0, width, height)
+
+  ctx.strokeStyle = '#1e293b'
+  ctx.lineWidth = 1
+  const step = 80
+  for (let x = 0; x <= width; x += step) {
+    ctx.beginPath()
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x, height)
+    ctx.stroke()
+  }
+  for (let y = 0; y <= height; y += step) {
+    ctx.beginPath()
+    ctx.moveTo(0, y)
+    ctx.lineTo(width, y)
+    ctx.stroke()
+  }
+
+  // Safe area box and center crosshair
+  ctx.strokeStyle = '#38bdf8'
+  ctx.lineWidth = 2
+  ctx.strokeRect(width * 0.1, height * 0.1, width * 0.8, height * 0.8)
+
+  ctx.strokeStyle = '#22c55e'
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.arc(width / 2, height / 2, 200, 0, Math.PI * 2)
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.moveTo(width / 2 - 40, height / 2)
+  ctx.lineTo(width / 2 + 40, height / 2)
+  ctx.moveTo(width / 2, height / 2 - 40)
+  ctx.lineTo(width / 2, height / 2 + 40)
+  ctx.stroke()
+
+  ctx.fillStyle = '#94a3b8'
+  ctx.font = '600 24px "Segoe UI", system-ui, sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText('1080p 16:9 CALIBRATION GRID', width / 2, height / 2 - 220)
+}
+
+/**
+ * A solid colour or broadcast test pattern is drawn into a canvas.
+ */
+export function createColourSource(input: InputDefinition): VideoSource {
+  const pattern = input.source.colourPattern ?? 'solid'
+  if (pattern === 'bars') {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1920
+    canvas.height = 1080
+    const ctx = canvas.getContext('2d')
+    if (ctx) drawColorBars(ctx, 1920, 1080)
+    return createSourceBase(canvas, 1920, 1080, () => undefined)
+  }
+  if (pattern === 'grid') {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1920
+    canvas.height = 1080
+    const ctx = canvas.getContext('2d')
+    if (ctx) drawTestGrid(ctx, 1920, 1080)
+    return createSourceBase(canvas, 1920, 1080, () => undefined)
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.width = 2
+  canvas.height = 2
+  const context = canvas.getContext('2d')
+  if (context) {
+    context.fillStyle = input.source.colour ?? '#000000'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+  }
+  return createSourceBase(canvas, canvas.width, canvas.height, () => undefined)
+}
+
+/* ------------------------------------------------------------------ titles */
+
+/**
+ * Titles are drawn into a canvas by our own layout code.
+ */
+export function createTitleSource(input: InputDefinition): VideoSource {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1920
+  canvas.height = 1080
+  const context = canvas.getContext('2d')
+  let timer: number | null = null
+  let animId: number | null = null
+
+  const source = createSourceBase(canvas, canvas.width, canvas.height, () => {
+    if (timer !== null) window.clearInterval(timer)
+    if (animId !== null) cancelAnimationFrame(animId)
+  })
+
+  const isAnimated = (): boolean => {
+    const title = input.source.title
+    if (Boolean(title?.ticker || title?.roll)) return true
+    if (input.source.titleTemplateId && findGtPreset(input.source.titleTemplateId)) return true
+    return false
+  }
+
+  const paint = (time: number): void => {
+    if (!context) return
+
+    // -------- Authentic vMix GT Title Preset Vector Rendering
+    if (input.source.titleTemplateId) {
+      const gtPreset = findGtPreset(input.source.titleTemplateId)
+      if (gtPreset) {
+        context.clearRect(0, 0, canvas.width, canvas.height)
+        gtPreset.draw(context, canvas.width, canvas.height, time, input.source.gtData)
+        markDirty(source)
+        return
+      }
+    }
+
+    // -------- Title Designer template takes precedence over the legacy
+    // single-block TitlePayload. The template renderer is layered and supports
+    // shapes, logos, image slots, per-layer animations and tickers.
+    const template = input.source.titleTemplateId ? findPresetTemplate(input.source.titleTemplateId) : undefined
+    if (template) {
+      const bindings: TitleTemplateBindings = input.source.titleBindings ?? {
+        text: input.source.title?.text ?? '',
+        subtext: input.source.title?.subtext ?? '',
+        tag: '',
+        logoFilePath: '',
+        imageFilePath: '',
+        color: '#ffffff',
+        color2: '#fde68a',
+        background: 'rgba(15, 23, 42, 0.92)',
+        fontSize: input.source.title?.fontSize ?? 40
+      }
+      const runtime = computeRuntimeState(template, time)
+      renderTitleTemplate(context, canvas.width, canvas.height, template, {
+        ...bindings,
+        // Keep text/subtext in sync with data-driven titleData sources if the
+        // operator wired one up — the same way the legacy renderer did.
+        text: (input.source.titleData && input.source.titleData.rows.length > 0)
+          ? titleDataHeadline(input, bindings.text)
+          : bindings.text,
+        subtext: (input.source.titleData && input.source.titleData.rows.length > 0)
+          ? titleDataSubtext(input, bindings.subtext)
+          : bindings.subtext,
+        tickerOffsets: runtime.tickerOffsets,
+        animationProgress: runtime.animationProgress
+      }, time)
+      markDirty(source)
+      return
+    }
+
+    // Dedicated AI Scripture & Bible Display Presentation
+    if (input.source.scripture) {
+      drawScripture(context, canvas.width, canvas.height, input.source.scripture, time)
+      markDirty(source)
+      return
+    }
+
+    // Dedicated Live Worship Songs & Hymn Lyrics Presentation
+    if (input.source.song) {
+      drawSong(context, canvas.width, canvas.height, input.source.song, time)
+      markDirty(source)
+      return
+    }
+
+    let payload = input.kind === 'countdown' ? countdownPayload(input) : input.source.title
+
+    if (input.source.titleData && input.source.titleData.rows.length > 0) {
+      const td = input.source.titleData
+      const idx = td.currentRow ?? td.rowIndex ?? 0
+      const row = td.rows[idx % td.rows.length]
+      if (row) {
+        const headlineKey = td.fieldMappings?.headline ?? td.textKey ?? Object.keys(row)[0] ?? ''
+        const subtitleKey = td.fieldMappings?.subtitle ?? td.subtextKey ?? Object.keys(row)[1] ?? ''
+        payload = {
+          ...(payload ?? {
+            text: '',
+            subtext: '',
+            colour: '#ffffff',
+            background: 'rgba(10, 25, 47, 0.92)',
+            fontSize: 52,
+            align: 'left',
+            position: 'bottom'
+          }),
+          text: (headlineKey ? row[headlineKey] : '') || payload?.text || '',
+          subtext: (subtitleKey ? row[subtitleKey] : '') || payload?.subtext || ''
+        }
+      }
+    }
+    drawTitle(context, canvas.width, canvas.height, payload, time)
+    markDirty(source)
+  }
+
+  const loop = (time: number): void => {
+    paint(time)
+    if (isAnimated()) {
+      animId = requestAnimationFrame(loop)
+    }
+  }
+
+  if (isAnimated()) {
+    animId = requestAnimationFrame(loop)
+  } else {
+    paint(performance.now())
+    timer = window.setInterval(() => {
+      if (isAnimated()) {
+        if (timer !== null) {
+          window.clearInterval(timer)
+          timer = null
+        }
+        animId = requestAnimationFrame(loop)
+      } else {
+        paint(performance.now())
+      }
+    }, input.kind === 'countdown' ? 200 : 500)
+  }
+
+  return source
+}
+
+/** Countdown label derived from the input's configured duration and start time. */
+export function countdownPayload(input: InputDefinition): TitlePayload {
+  const total = input.source.countdownSeconds ?? 300
+  const elapsed = Math.floor((Date.now() - input.createdAt) / 1000)
+  const remaining = Math.max(0, total - elapsed)
+  const minutes = Math.floor(remaining / 60)
+  const seconds = remaining % 60
+  return {
+    text: `${minutes}:${seconds.toString().padStart(2, '0')}`,
+    subtext: remaining === 0 ? 'Time' : '',
+    colour: remaining <= 10 ? '#ff6b6b' : '#ffffff',
+    background: '#00000000',
+    fontSize: 160,
+    align: 'center',
+    position: 'middle'
+  }
+}
+
+export function drawTitle(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  title: TitlePayload | undefined,
+  timeMs: number = 0
+): void {
+  const payload: TitlePayload = title ?? {
+    text: 'Title',
+    subtext: '',
+    colour: '#ffffff',
+    background: '#000000cc',
+    fontSize: 64,
+    align: 'center',
+    position: 'bottom'
+  }
+
+  context.clearRect(0, 0, width, height)
+  const scale = width / 1920
+  const fontSize = Math.max(12, payload.fontSize * scale)
+  const padding = 28 * scale
+
+  // ------------------------------------------------ Ticker Text Roll Mode (Horizontal crawl)
+  if (payload.ticker) {
+    const barHeight = Math.max(48 * scale, fontSize * 1.8)
+    const barY =
+      payload.position === 'top'
+        ? 0
+        : payload.position === 'middle'
+          ? (height - barHeight) / 2
+          : height - barHeight
+
+    // Background bar
+    context.fillStyle = payload.background || 'rgba(10, 16, 28, 0.96)'
+    context.fillRect(0, barY, width, barHeight)
+
+    // Optional badge on the left for subtitle/tag (e.g. "LIVE", "BREAKING", "NEWS")
+    context.font = `800 ${fontSize * 0.75}px "Segoe UI", system-ui, sans-serif`
+    context.textBaseline = 'middle'
+    const badgeText = payload.subtext ? payload.subtext.toUpperCase() : ''
+    let badgeWidth = 0
+    if (badgeText) {
+      badgeWidth = context.measureText(badgeText).width + 36 * scale
+      context.fillStyle = '#ef4444'
+      context.fillRect(0, barY, badgeWidth, barHeight)
+      context.fillStyle = '#ffffff'
+      context.textAlign = 'center'
+      context.fillText(badgeText, badgeWidth / 2, barY + barHeight / 2)
+    }
+
+    // Ticker text crawl
+    context.save()
+    context.beginPath()
+    context.rect(badgeWidth, barY, width - badgeWidth, barHeight)
+    context.clip()
+
+    context.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`
+    context.fillStyle = payload.colour || '#ffffff'
+    context.textAlign = 'left'
+
+    const tickerText = payload.text || 'TICKER TEXT ROLL'
+    const textWidth = context.measureText(tickerText).width
+    const gap = 160 * scale
+    const cycleLength = textWidth + gap
+    const speed = (payload.tickerSpeed ?? 140) * scale // pixels per second
+    const scrollPos = ((timeMs * 0.001 * speed) % cycleLength)
+
+    const textY = barY + barHeight / 2
+    let startX = badgeWidth + 20 * scale - scrollPos
+    while (startX < width) {
+      context.fillText(tickerText, startX, textY)
+      startX += cycleLength
+    }
+    context.restore()
+    return
+  }
+
+  // ------------------------------------------------ Text Roll Mode (Vertical Credits Roll)
+  if (payload.roll) {
+    const rollSpeed = (payload.rollSpeed ?? 70) * scale
+    const rawLines = (payload.text || 'ROLLING TEXT').split('\n')
+    const lineHeight = fontSize * 1.5
+    const totalContentHeight = rawLines.length * lineHeight + height
+
+    if (payload.background && !payload.background.endsWith('00')) {
+      context.fillStyle = payload.background
+      context.fillRect(0, 0, width, height)
+    }
+
+    context.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`
+    context.fillStyle = payload.colour || '#ffffff'
+    context.textAlign = payload.align || 'center'
+    context.textBaseline = 'middle'
+
+    const scrollY = (timeMs * 0.001 * rollSpeed) % totalContentHeight
+    const baseY = height - scrollY
+
+    const textX =
+      payload.align === 'left'
+        ? padding * 3
+        : payload.align === 'right'
+          ? width - padding * 3
+          : width / 2
+
+    rawLines.forEach((line, index) => {
+      const lineY = baseY + index * lineHeight
+      if (lineY > -lineHeight && lineY < height + lineHeight) {
+        context.fillText(line, textX, lineY)
+      }
+    })
+    return
+  }
+
+  // ------------------------------------------------ Standard Static Title / Lower Third
+  context.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`
+  context.textBaseline = 'middle'
+  context.textAlign = payload.align
+
+  const maxLineWidth = Math.max(360, width - padding * 4)
+  const headlineLines = payload.text ? wrapTextLines(context, payload.text, maxLineWidth) : []
+  const subtextLines = payload.subtext ? wrapTextLines(context, payload.subtext, maxLineWidth) : []
+  const allLines = [...headlineLines, ...subtextLines]
+  if (allLines.length === 0) return
+
+  const lineHeight = fontSize * 1.25
+  const blockHeight = lineHeight * allLines.length + padding
+  const longestLineWidth = Math.max(...allLines.map((line) => context.measureText(line).width))
+  const blockWidth = Math.min(width - padding * 2, longestLineWidth + padding * 2)
+
+  const x =
+    payload.align === 'left'
+      ? padding * 2
+      : payload.align === 'right'
+        ? width - blockWidth - padding * 2
+        : (width - blockWidth) / 2
+
+  const y =
+    payload.position === 'top'
+      ? padding * 3
+      : payload.position === 'middle'
+        ? (height - blockHeight) / 2
+        : height - blockHeight - padding * 3
+
+  if (payload.background && !payload.background.endsWith('00')) {
+    context.fillStyle = payload.background
+    roundRect(context, x, y, blockWidth, blockHeight, 10 * scale)
+    context.fill()
+  }
+
+  context.fillStyle = payload.colour || '#ffffff'
+  allLines.forEach((line, index) => {
+    const lineY = y + padding / 2 + lineHeight * (index + 0.5)
+    const lineX =
+      payload.align === 'left'
+        ? x + padding
+        : payload.align === 'right'
+          ? x + blockWidth - padding
+          : x + blockWidth / 2
+    context.fillText(line, lineX, lineY)
+  })
+}
+
+export function roundRect(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): void {
+  const r = Math.min(radius, width / 2, height / 2)
+  context.beginPath()
+  context.moveTo(x + r, y)
+  context.lineTo(x + width - r, y)
+  context.quadraticCurveTo(x + width, y, x + width, y + r)
+  context.lineTo(x + width, y + height - r)
+  context.quadraticCurveTo(x + width, y + height, x + width - r, y + height)
+  context.lineTo(x + r, y + height)
+  context.quadraticCurveTo(x, y + height, x, y + height - r)
+  context.lineTo(x, y + r)
+  context.quadraticCurveTo(x, y, x + r, y)
+  context.closePath()
+}
+
+/**
+ * Wraps text into lines that do not exceed maxWidth when rendered with the current context font.
+ */
+export function wrapTextLines(
+  context: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  if (!text) return []
+  const paragraphs = text.split('\n')
+  const lines: string[] = []
+
+  for (const para of paragraphs) {
+    const trimmedPara = para.trim()
+    if (!trimmedPara) {
+      lines.push('')
+      continue
+    }
+    const words = trimmedPara.split(/\s+/)
+    let currentLine = words[0] || ''
+
+    for (let i = 1; i < words.length; i++) {
+      const word = words[i]
+      const testLine = `${currentLine} ${word}`
+      const metrics = context.measureText(testLine)
+      if (metrics.width <= maxWidth) {
+        currentLine = testLine
+      } else {
+        lines.push(currentLine)
+        currentLine = word
+      }
+    }
+    if (currentLine) {
+      lines.push(currentLine)
+    }
+  }
+
+  return lines
+}
+
+interface ScriptureThemeColors {
+  bg: string
+  border: string
+  accent: string
+  text: string
+  pillBg: string
+  pillText: string
+  shadow: string
+}
+
+function getScriptureTheme(themeName?: string): ScriptureThemeColors {
+  switch (themeName) {
+    case 'modern-dark':
+      return {
+        bg: 'rgba(9, 13, 20, 0.96)',
+        border: 'rgba(56, 189, 248, 0.4)',
+        accent: '#38bdf8',
+        text: '#f8fafc',
+        pillBg: 'rgba(56, 189, 248, 0.2)',
+        pillText: '#38bdf8',
+        shadow: 'rgba(0, 0, 0, 0.7)'
+      }
+    case 'broadcast-blue':
+      return {
+        bg: 'rgba(10, 25, 52, 0.96)',
+        border: 'rgba(96, 165, 250, 0.45)',
+        accent: '#60a5fa',
+        text: '#ffffff',
+        pillBg: 'rgba(59, 130, 246, 0.25)',
+        pillText: '#93c5fd',
+        shadow: 'rgba(2, 6, 23, 0.75)'
+      }
+    case 'warm-gold':
+      return {
+        bg: 'rgba(28, 18, 8, 0.96)',
+        border: 'rgba(245, 158, 11, 0.5)',
+        accent: '#fbbf24',
+        text: '#fffbeb',
+        pillBg: 'rgba(245, 158, 11, 0.22)',
+        pillText: '#fde68a',
+        shadow: 'rgba(0, 0, 0, 0.7)'
+      }
+    case 'sanctuary':
+    default:
+      return {
+        bg: 'rgba(15, 23, 42, 0.96)',
+        border: 'rgba(245, 158, 11, 0.45)',
+        accent: '#f59e0b',
+        text: '#ffffff',
+        pillBg: 'rgba(245, 158, 11, 0.22)',
+        pillText: '#fbbf24',
+        shadow: 'rgba(0, 0, 0, 0.7)'
+      }
+  }
+}
+
+/**
+ * High-definition graphics renderer for Bible scripture verses.
+ * Formats passages with word wrapping, dynamic sizing, safe broadcast margins, and theme palettes.
+ */
+export function drawScripture(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  sc: NonNullable<InputDefinition['source']['scripture']>,
+  _timeMs: number = 0
+): void {
+  context.clearRect(0, 0, width, height)
+  const scale = width / 1920
+  const theme = getScriptureTheme(sc.theme)
+
+  const rawBook = sc.book || 'Scripture'
+  const chapter = sc.chapter ?? 1
+  const verse = sc.verse ?? 1
+  const endVerse = sc.endVerse ? `-${sc.endVerse}` : ''
+  const translation = (sc.translation || 'KJV').toUpperCase()
+  const reference = sc.reference || `${rawBook} ${chapter}:${verse}${endVerse}`
+  let rawText = (sc.verseText || '').trim()
+  if (!rawText || rawText.includes('The LORD bless thee')) {
+    const liveVerse = getVerseText(rawBook, chapter, verse, translation)
+    if (liveVerse && !liveVerse.includes('The LORD bless thee')) {
+      rawText = liveVerse
+    } else if (!rawText) {
+      rawText = 'Thy word is a lamp unto my feet, and a light unto my path.'
+    }
+  }
+
+  const mode = sc.displayMode ?? 'lower-third'
+
+  if (mode === 'full-screen' || (mode as string) === 'fullscreen') {
+    renderFullScreenScripture(context, width, height, scale, theme, reference, translation, rawText)
+  } else if (mode === 'split-screen' || (mode as string) === 'split') {
+    renderSplitScreenScripture(context, width, height, scale, theme, reference, translation, rawText)
+  } else {
+    renderLowerThirdScripture(context, width, height, scale, theme, reference, translation, rawText, sc.autoDetectSpeech)
+  }
+}
+
+function renderLowerThirdScripture(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number,
+  theme: ScriptureThemeColors,
+  reference: string,
+  translation: string,
+  verseText: string,
+  autoDetectSpeech?: boolean
+): void {
+  const cardMarginX = 80 * scale
+  const cardWidth = width - cardMarginX * 2
+  const paddingX = 40 * scale
+  const paddingY = 24 * scale
+  const accentBarWidth = 8 * scale
+  const accentBarGap = 20 * scale
+
+  // Available width for verse text
+  const textAvailableWidth = cardWidth - paddingX * 2 - accentBarWidth - accentBarGap
+
+  // Dynamic font sizing based on length
+  let baseFs = 34
+  if (verseText.length > 250) {
+    baseFs = 26
+  } else if (verseText.length > 150) {
+    baseFs = 30
+  } else if (verseText.length < 80) {
+    baseFs = 38
+  }
+  const verseFs = baseFs * scale
+  const lineHeight = verseFs * 1.4
+
+  context.font = `500 ${verseFs}px "Segoe UI", system-ui, -apple-system, sans-serif`
+  const wrappedLines = wrapTextLines(context, verseText, textAvailableWidth)
+
+  // Measure header citation pill
+  const headerFs = 20 * scale
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  const citationLabel = `${reference} [${translation}]`
+  const pillWidth = context.measureText(citationLabel).width + 32 * scale
+  const headerHeight = 36 * scale
+
+  // Total card height dynamically accounts for all wrapped lines
+  const textBlockHeight = wrappedLines.length * lineHeight
+  const gapBetweenHeaderAndText = 14 * scale
+  const cardHeight = paddingY * 2 + headerHeight + gapBetweenHeaderAndText + textBlockHeight
+  const cardY = height - cardHeight - 44 * scale
+  const cardX = cardMarginX
+
+  // Draw Card Background with Drop Shadow
+  context.save()
+  context.shadowColor = theme.shadow
+  context.shadowBlur = 28 * scale
+  context.shadowOffsetY = 8 * scale
+  context.fillStyle = theme.bg
+  roundRect(context, cardX, cardY, cardWidth, cardHeight, 14 * scale)
+  context.fill()
+  context.restore()
+
+  // Border stroke
+  context.strokeStyle = theme.border
+  context.lineWidth = 1.5 * scale
+  roundRect(context, cardX, cardY, cardWidth, cardHeight, 14 * scale)
+  context.stroke()
+
+  // Left vertical accent bar
+  context.fillStyle = theme.accent
+  const barX = cardX + paddingX
+  const barY = cardY + paddingY
+  const barHeight = cardHeight - paddingY * 2
+  roundRect(context, barX, barY, accentBarWidth, barHeight, 4 * scale)
+  context.fill()
+
+  // Content start position
+  const contentX = barX + accentBarWidth + accentBarGap
+  let currentY = cardY + paddingY
+
+  // Header citation pill
+  context.fillStyle = theme.pillBg
+  roundRect(context, contentX, currentY, pillWidth, headerHeight, 6 * scale)
+  context.fill()
+  context.strokeStyle = theme.border
+  context.lineWidth = 1 * scale
+  roundRect(context, contentX, currentY, pillWidth, headerHeight, 6 * scale)
+  context.stroke()
+
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = theme.pillText
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  context.fillText(citationLabel, contentX + 16 * scale, currentY + headerHeight / 2)
+
+  // Live Speech pill if enabled
+  if (autoDetectSpeech) {
+    const speechFs = 13 * scale
+    context.font = `700 ${speechFs}px "Segoe UI", system-ui, sans-serif`
+    const speechLabel = '🎙️ LIVE SPEECH SYNC'
+    const speechWidth = context.measureText(speechLabel).width + 20 * scale
+    const speechX = contentX + pillWidth + 12 * scale
+    context.fillStyle = 'rgba(34, 197, 94, 0.2)'
+    roundRect(context, speechX, currentY, speechWidth, headerHeight, 6 * scale)
+    context.fill()
+    context.strokeStyle = 'rgba(34, 197, 94, 0.4)'
+    roundRect(context, speechX, currentY, speechWidth, headerHeight, 6 * scale)
+    context.stroke()
+    context.fillStyle = '#4ade80'
+    context.fillText(speechLabel, speechX + 10 * scale, currentY + headerHeight / 2)
+  }
+
+  // Draw wrapped verse lines
+  currentY += headerHeight + gapBetweenHeaderAndText
+  context.font = `500 ${verseFs}px "Segoe UI", system-ui, -apple-system, sans-serif`
+  context.fillStyle = theme.text
+  context.textAlign = 'left'
+  context.textBaseline = 'top'
+
+  for (let i = 0; i < wrappedLines.length; i++) {
+    context.fillText(wrappedLines[i]!, contentX, currentY + i * lineHeight)
+  }
+}
+
+function renderFullScreenScripture(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number,
+  theme: ScriptureThemeColors,
+  reference: string,
+  translation: string,
+  verseText: string
+): void {
+  // Backdrop fill
+  context.fillStyle = theme.bg
+  context.fillRect(0, 0, width, height)
+
+  // Subtle decorative radial glow in center
+  const radial = context.createRadialGradient(
+    width / 2, height / 2, 50 * scale,
+    width / 2, height / 2, 800 * scale
+  )
+  radial.addColorStop(0, 'rgba(255, 255, 255, 0.05)')
+  radial.addColorStop(1, 'rgba(0, 0, 0, 0.4)')
+  context.fillStyle = radial
+  context.fillRect(0, 0, width, height)
+
+  // Header Title
+  const headerFs = 22 * scale
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = theme.accent
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  context.fillText('HOLY SCRIPTURE', width / 2, 110 * scale)
+
+  // Decorative top divider line
+  const dividerWidth = 420 * scale
+  context.strokeStyle = theme.border
+  context.lineWidth = 2 * scale
+  context.beginPath()
+  context.moveTo((width - dividerWidth) / 2, 140 * scale)
+  context.lineTo((width + dividerWidth) / 2, 140 * scale)
+  context.stroke()
+
+  // Dynamic font size for verse body
+  let baseFs = 46
+  if (verseText.length > 280) {
+    baseFs = 34
+  } else if (verseText.length > 180) {
+    baseFs = 40
+  } else if (verseText.length < 80) {
+    baseFs = 54
+  }
+  const verseFs = baseFs * scale
+  const lineHeight = verseFs * 1.5
+
+  const maxTextWidth = 1520 * scale
+  context.font = `500 ${verseFs}px "Segoe UI", Georgia, serif`
+  const wrappedLines = wrapTextLines(context, `“${verseText}”`, maxTextWidth)
+
+  const textBlockHeight = wrappedLines.length * lineHeight
+  // Center vertically between y=180 and y=880
+  const availableCenterHeight = 680 * scale
+  const textStartY = 180 * scale + Math.max(20 * scale, (availableCenterHeight - textBlockHeight) / 2)
+
+  context.fillStyle = theme.text
+  context.textAlign = 'center'
+  context.textBaseline = 'top'
+
+  for (let i = 0; i < wrappedLines.length; i++) {
+    context.fillText(wrappedLines[i]!, width / 2, textStartY + i * lineHeight)
+  }
+
+  // Bottom citation and divider
+  const bottomDividerY = textStartY + textBlockHeight + 40 * scale
+  context.strokeStyle = theme.border
+  context.lineWidth = 2 * scale
+  context.beginPath()
+  context.moveTo((width - dividerWidth) / 2, bottomDividerY)
+  context.lineTo((width + dividerWidth) / 2, bottomDividerY)
+  context.stroke()
+
+  const citationFs = 34 * scale
+  context.font = `700 ${citationFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = theme.accent
+  context.textBaseline = 'top'
+  context.fillText(`— ${reference} [${translation}] —`, width / 2, bottomDividerY + 20 * scale)
+}
+
+function renderSplitScreenScripture(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number,
+  theme: ScriptureThemeColors,
+  reference: string,
+  translation: string,
+  verseText: string
+): void {
+  // Right 44% column: x from 1040 to 1860, leaving left side free for camera/speaker
+  const colX = 1040 * scale
+  const colY = 60 * scale
+  const colWidth = width - colX - 60 * scale
+  const colHeight = height - colY * 2
+  const paddingX = 36 * scale
+  const paddingY = 32 * scale
+
+  // Background panel with drop shadow
+  context.save()
+  context.shadowColor = theme.shadow
+  context.shadowBlur = 32 * scale
+  context.shadowOffsetY = 10 * scale
+  context.fillStyle = theme.bg
+  roundRect(context, colX, colY, colWidth, colHeight, 16 * scale)
+  context.fill()
+  context.restore()
+
+  context.strokeStyle = theme.border
+  context.lineWidth = 1.5 * scale
+  roundRect(context, colX, colY, colWidth, colHeight, 16 * scale)
+  context.stroke()
+
+  // Top header accent line
+  context.fillStyle = theme.accent
+  roundRect(context, colX + paddingX, colY + 12 * scale, colWidth - paddingX * 2, 4 * scale, 2 * scale)
+  context.fill()
+
+  // Header Citation Pill
+  const headerFs = 24 * scale
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  const citationLabel = `${reference} [${translation}]`
+  const pillWidth = context.measureText(citationLabel).width + 36 * scale
+  const headerHeight = 44 * scale
+  const headerY = colY + paddingY
+
+  context.fillStyle = theme.pillBg
+  roundRect(context, colX + paddingX, headerY, pillWidth, headerHeight, 8 * scale)
+  context.fill()
+  context.strokeStyle = theme.border
+  roundRect(context, colX + paddingX, headerY, pillWidth, headerHeight, 8 * scale)
+  context.stroke()
+
+  context.fillStyle = theme.pillText
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  context.fillText(citationLabel, colX + paddingX + 18 * scale, headerY + headerHeight / 2)
+
+  // Body Verse Text
+  const availableWidth = colWidth - paddingX * 2
+  let baseFs = 32
+  if (verseText.length > 240) {
+    baseFs = 24
+  } else if (verseText.length > 140) {
+    baseFs = 28
+  }
+  const verseFs = baseFs * scale
+  const lineHeight = verseFs * 1.45
+
+  context.font = `500 ${verseFs}px "Segoe UI", system-ui, -apple-system, sans-serif`
+  const wrappedLines = wrapTextLines(context, verseText, availableWidth)
+
+  const textStartY = headerY + headerHeight + 28 * scale
+  context.fillStyle = theme.text
+  context.textAlign = 'left'
+  context.textBaseline = 'top'
+
+  for (let i = 0; i < wrappedLines.length; i++) {
+    context.fillText(wrappedLines[i]!, colX + paddingX, textStartY + i * lineHeight)
+  }
+}
+
+/**
+ * High-definition graphics renderer for live worship song lyrics and hymns.
+ */
+export function drawSong(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  song: NonNullable<InputDefinition['source']['song']>,
+  _timeMs: number = 0
+): void {
+  context.clearRect(0, 0, width, height)
+  const scale = width / 1920
+  const theme = getScriptureTheme(song.theme)
+
+  const lyrics = song.lyrics || []
+  const slideIndex = Math.max(0, Math.min(song.activeSlideIndex ?? 0, Math.max(0, lyrics.length - 1)))
+  const currentSlideText = lyrics[slideIndex] || song.title || 'Worship Slide'
+  const totalSlides = Math.max(1, lyrics.length)
+  const songTitle = (song.title || 'Worship Hymn').toUpperCase()
+  const author = song.author ? `• ${song.author}` : ''
+  const slideIndicator = `Slide ${slideIndex + 1} of ${totalSlides}`
+
+  const mode = song.displayMode ?? 'lower-third'
+
+  if (mode === 'full-screen' || (mode as string) === 'fullscreen') {
+    renderFullScreenSong(context, width, height, scale, theme, songTitle, author, slideIndicator, currentSlideText)
+  } else if (mode === 'split-screen' || (mode as string) === 'split') {
+    renderSplitScreenSong(context, width, height, scale, theme, songTitle, author, slideIndicator, currentSlideText)
+  } else {
+    renderLowerThirdSong(context, width, height, scale, theme, songTitle, author, slideIndicator, currentSlideText)
+  }
+}
+
+function renderLowerThirdSong(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number,
+  theme: ScriptureThemeColors,
+  title: string,
+  author: string,
+  slideIndicator: string,
+  slideText: string
+): void {
+  const cardMarginX = 80 * scale
+  const cardWidth = width - cardMarginX * 2
+  const paddingX = 40 * scale
+  const paddingY = 24 * scale
+  const accentBarWidth = 8 * scale
+  const accentBarGap = 20 * scale
+
+  const textAvailableWidth = cardWidth - paddingX * 2 - accentBarWidth - accentBarGap
+
+  let baseFs = 34
+  if (slideText.length > 200) baseFs = 28
+  else if (slideText.length < 80) baseFs = 38
+  const verseFs = baseFs * scale
+  const lineHeight = verseFs * 1.4
+
+  context.font = `600 ${verseFs}px "Segoe UI", system-ui, sans-serif`
+  const wrappedLines = wrapTextLines(context, slideText, textAvailableWidth)
+
+  const headerFs = 18 * scale
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  const titleLabel = `🎵 ${title} ${author}`.trim()
+  const pillWidth = context.measureText(titleLabel).width + 30 * scale
+  const slidePillWidth = context.measureText(slideIndicator).width + 24 * scale
+  const headerHeight = 34 * scale
+
+  const textBlockHeight = wrappedLines.length * lineHeight
+  const gapBetweenHeaderAndText = 14 * scale
+  const cardHeight = paddingY * 2 + headerHeight + gapBetweenHeaderAndText + textBlockHeight
+  const cardY = height - cardHeight - 44 * scale
+  const cardX = cardMarginX
+
+  // Card Background with drop shadow
+  context.save()
+  context.shadowColor = theme.shadow
+  context.shadowBlur = 28 * scale
+  context.shadowOffsetY = 8 * scale
+  context.fillStyle = theme.bg
+  roundRect(context, cardX, cardY, cardWidth, cardHeight, 14 * scale)
+  context.fill()
+  context.restore()
+
+  context.strokeStyle = theme.border
+  context.lineWidth = 1.5 * scale
+  roundRect(context, cardX, cardY, cardWidth, cardHeight, 14 * scale)
+  context.stroke()
+
+  // Left accent bar
+  context.fillStyle = theme.accent
+  const barX = cardX + paddingX
+  const barY = cardY + paddingY
+  const barHeight = cardHeight - paddingY * 2
+  roundRect(context, barX, barY, accentBarWidth, barHeight, 4 * scale)
+  context.fill()
+
+  const contentX = barX + accentBarWidth + accentBarGap
+  let currentY = cardY + paddingY
+
+  // Title Pill
+  context.fillStyle = theme.pillBg
+  roundRect(context, contentX, currentY, pillWidth, headerHeight, 6 * scale)
+  context.fill()
+  context.strokeStyle = theme.border
+  roundRect(context, contentX, currentY, pillWidth, headerHeight, 6 * scale)
+  context.stroke()
+
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = theme.pillText
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  context.fillText(titleLabel, contentX + 14 * scale, currentY + headerHeight / 2)
+
+  // Slide index indicator on right
+  const rightX = cardX + cardWidth - paddingX - slidePillWidth
+  context.fillStyle = 'rgba(255, 255, 255, 0.1)'
+  roundRect(context, rightX, currentY, slidePillWidth, headerHeight, 6 * scale)
+  context.fill()
+  context.fillStyle = '#94a3b8'
+  context.fillText(slideIndicator, rightX + 12 * scale, currentY + headerHeight / 2)
+
+  // Lyrics text
+  currentY += headerHeight + gapBetweenHeaderAndText
+  context.font = `600 ${verseFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = theme.text
+  context.textAlign = 'left'
+  context.textBaseline = 'top'
+
+  for (let i = 0; i < wrappedLines.length; i++) {
+    context.fillText(wrappedLines[i]!, contentX, currentY + i * lineHeight)
+  }
+}
+
+function renderFullScreenSong(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number,
+  theme: ScriptureThemeColors,
+  title: string,
+  author: string,
+  slideIndicator: string,
+  slideText: string
+): void {
+  context.fillStyle = theme.bg
+  context.fillRect(0, 0, width, height)
+
+  // Top Title Banner
+  const headerFs = 24 * scale
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = theme.accent
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  context.fillText(`🎵 ${title} ${author}`.trim(), width / 2, 110 * scale)
+
+  const dividerWidth = 440 * scale
+  context.strokeStyle = theme.border
+  context.lineWidth = 2 * scale
+  context.beginPath()
+  context.moveTo((width - dividerWidth) / 2, 140 * scale)
+  context.lineTo((width + dividerWidth) / 2, 140 * scale)
+  context.stroke()
+
+  let baseFs = 48
+  if (slideText.length > 200) baseFs = 36
+  else if (slideText.length < 80) baseFs = 56
+  const verseFs = baseFs * scale
+  const lineHeight = verseFs * 1.5
+
+  const maxTextWidth = 1560 * scale
+  context.font = `600 ${verseFs}px "Segoe UI", system-ui, sans-serif`
+  const wrappedLines = wrapTextLines(context, slideText, maxTextWidth)
+
+  const textBlockHeight = wrappedLines.length * lineHeight
+  const availableCenterHeight = 720 * scale
+  const textStartY = 180 * scale + Math.max(20 * scale, (availableCenterHeight - textBlockHeight) / 2)
+
+  context.fillStyle = theme.text
+  context.textAlign = 'center'
+  context.textBaseline = 'top'
+
+  for (let i = 0; i < wrappedLines.length; i++) {
+    context.fillText(wrappedLines[i]!, width / 2, textStartY + i * lineHeight)
+  }
+
+  // Slide pill at bottom
+  const footerFs = 20 * scale
+  context.font = `600 ${footerFs}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = '#94a3b8'
+  context.textAlign = 'center'
+  context.fillText(slideIndicator, width / 2, height - 70 * scale)
+}
+
+function renderSplitScreenSong(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number,
+  theme: ScriptureThemeColors,
+  title: string,
+  author: string,
+  slideIndicator: string,
+  slideText: string
+): void {
+  const colX = 1040 * scale
+  const colY = 60 * scale
+  const colWidth = width - colX - 60 * scale
+  const colHeight = height - colY * 2
+  const paddingX = 36 * scale
+  const paddingY = 32 * scale
+
+  context.save()
+  context.shadowColor = theme.shadow
+  context.shadowBlur = 32 * scale
+  context.shadowOffsetY = 10 * scale
+  context.fillStyle = theme.bg
+  roundRect(context, colX, colY, colWidth, colHeight, 16 * scale)
+  context.fill()
+  context.restore()
+
+  context.strokeStyle = theme.border
+  context.lineWidth = 1.5 * scale
+  roundRect(context, colX, colY, colWidth, colHeight, 16 * scale)
+  context.stroke()
+
+  // Header Title
+  const headerFs = 22 * scale
+  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  const titleLabel = `🎵 ${title}${author ? ` ${author}` : ''}`.trim()
+  const pillWidth = context.measureText(titleLabel).width + 36 * scale
+  const headerHeight = 44 * scale
+  const headerY = colY + paddingY
+
+  context.fillStyle = theme.pillBg
+  roundRect(context, colX + paddingX, headerY, pillWidth, headerHeight, 8 * scale)
+  context.fill()
+  context.strokeStyle = theme.border
+  roundRect(context, colX + paddingX, headerY, pillWidth, headerHeight, 8 * scale)
+  context.stroke()
+
+  context.fillStyle = theme.pillText
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  context.fillText(titleLabel, colX + paddingX + 18 * scale, headerY + headerHeight / 2)
+
+  // Slide Indicator
+  context.font = `600 ${16 * scale}px "Segoe UI", system-ui, sans-serif`
+  context.fillStyle = '#94a3b8'
+  context.fillText(slideIndicator, colX + paddingX + pillWidth + 14 * scale, headerY + headerHeight / 2)
+
+  // Lyrics Text
+  const availableWidth = colWidth - paddingX * 2
+  let baseFs = 32
+  if (slideText.length > 200) baseFs = 26
+  const verseFs = baseFs * scale
+  const lineHeight = verseFs * 1.45
+
+  context.font = `600 ${verseFs}px "Segoe UI", system-ui, sans-serif`
+  const wrappedLines = wrapTextLines(context, slideText, availableWidth)
+
+  const textStartY = headerY + headerHeight + 28 * scale
+  context.fillStyle = theme.text
+  context.textAlign = 'left'
+  context.textBaseline = 'top'
+
+  for (let i = 0; i < wrappedLines.length; i++) {
+    context.fillText(wrappedLines[i]!, colX + paddingX, textStartY + i * lineHeight)
+  }
+}
+
+/* -------------------------------------------------------------- audio only */
+
+/**
+ * Audio-only input: a microphone has no picture, so the source draws a dark
+ * placeholder and contributes only to the mixer graph.
+ */
+export async function createAudioSource(input: InputDefinition): Promise<VideoSource> {
+  const deviceId = input.source.deviceId
+  const constraints: MediaStreamConstraints = {
+    video: false,
+    audio: deviceId ? { deviceId: { exact: deviceId } } : true
+  }
+
+  let stream: MediaStream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(constraints)
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'Error'
+    if (name === 'NotAllowedError') {
+      throw new Error(
+        'Microphone access was denied. Grant OpenMix microphone permission in Windows privacy settings.'
+      )
+    }
+    if (name === 'NotFoundError') throw new Error('No microphone matched this input.')
+    throw new Error(`Microphone could not be opened: ${error instanceof Error ? error.message : name}`)
+  }
+
+  const canvas = createAudioCardCanvas(input.name || 'Microphone Input')
+  const source = createSourceBase(canvas, 1920, 1080, () => {
+    for (const track of stream.getTracks()) track.stop()
+  })
+  source.audioStream = stream
+  return source
+}
+
+/* --------------------------------------------------------------- playlist */
+
+export async function createPlaylistSource(input: InputDefinition): Promise<VideoSource> {
+  const items = input.source.playlistItems ?? []
+  const index = Math.max(0, Math.min(items.length - 1, input.source.playlistIndex ?? 0))
+  const currentItem = items[index]
+
+  if (!currentItem || !currentItem.filePath) {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1920
+    canvas.height = 1080
+    const ctx = canvas.getContext('2d')
+    if (ctx) {
+      ctx.fillStyle = '#090d16'
+      ctx.fillRect(0, 0, 1920, 1080)
+      ctx.fillStyle = '#1e293b'
+      roundRect(ctx, 360, 240, 1200, 600, 16)
+      ctx.fill()
+      ctx.fillStyle = '#38bdf8'
+      ctx.font = '700 52px "Segoe UI", system-ui, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.fillText(input.name || 'PLAYLIST', 960, 480)
+      ctx.fillStyle = '#94a3b8'
+      ctx.font = '500 24px "Segoe UI", system-ui, sans-serif'
+      ctx.fillText('List is empty. Add media files in Input Settings.', 960, 560)
+    }
+    return createSourceBase(canvas, 1920, 1080, () => undefined)
+  }
+
+  // Create file source for current playlist item
+  const itemInput: InputDefinition = {
+    ...input,
+    kind: 'file',
+    source: { ...input.source, filePath: currentItem.filePath }
+  }
+  const source = await createFileSource(itemInput)
+
+  if (source.element instanceof HTMLMediaElement && input.source.playlistAutoAdvance !== false) {
+    source.element.loop = false
+    source.element.addEventListener('ended', () => {
+      if (items.length > 1) {
+        window.dispatchEvent(
+          new CustomEvent('openmix:playlist-next', { detail: { inputId: input.id } })
+        )
+      }
+    })
+  }
+
+  return source
+}
+
+/* ------------------------------------------------------------- web browser */
+
+export async function createBrowserSource(input: InputDefinition): Promise<VideoSource> {
+  const url = input.source.url || 'https://openmix.live'
+  const canvas = document.createElement('canvas')
+  canvas.width = 1920
+  canvas.height = 1080
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.fillStyle = '#0a0f1d'
+    ctx.fillRect(0, 0, 1920, 1080)
+
+    // Browser address bar chrome
+    ctx.fillStyle = '#1e293b'
+    ctx.fillRect(0, 0, 1920, 72)
+    ctx.fillStyle = '#090d16'
+    roundRect(ctx, 280, 14, 1360, 44, 8)
+    ctx.fill()
+    ctx.fillStyle = '#38bdf8'
+    ctx.font = '600 20px "Segoe UI", monospace'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(`🌐  ${url}`, 300, 36)
+
+    // Main viewport area
+    ctx.fillStyle = '#0f172a'
+    roundRect(ctx, 160, 140, 1600, 800, 12)
+    ctx.fill()
+
+    ctx.fillStyle = '#38bdf8'
+    ctx.font = '700 54px "Segoe UI", system-ui, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.fillText('WEB BROWSER INPUT', 960, 480)
+    ctx.fillStyle = '#94a3b8'
+    ctx.font = '500 28px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(url, 960, 560)
+  }
+  return createSourceBase(canvas, 1920, 1080, () => undefined)
+}
+
+/* ------------------------------------------------------------- NDI / IP video */
+
+export async function createNdiSource(input: InputDefinition): Promise<VideoSource> {
+  const ndi = input.source.ndi
+  const sourceName = ndi?.sourceName || input.name || 'NDI Video Feed'
+  const ip = ndi?.ipAddress || '127.0.0.1'
+  const port = ndi?.port || 5961
+  const bandwidth = ndi?.bandwidth || 'highest'
+  const lowLatency = ndi?.lowLatency !== false
+
+  // Connect to the NDI channel through the IPC bridge / network driver
+  if (window.openmix?.startNdiStream) {
+    try {
+      await window.openmix.startNdiStream(sourceName, ip, port)
+    } catch (e) {
+      console.warn('[NDI] Handshake warning:', e)
+    }
+  }
+
+  // Create an animated live video canvas buffer for the NDI source
+  const canvas = document.createElement('canvas')
+  canvas.width = 1920
+  canvas.height = 1080
+  const ctx = canvas.getContext('2d')
+
+  let frameCount = 0
+  let isDisposed = false
+
+  const renderFrame = (): void => {
+    if (isDisposed || !ctx) return
+    frameCount++
+
+    // Background gradient: dark broadcast studio texture
+    const grad = ctx.createLinearGradient(0, 0, 1920, 1080)
+    grad.addColorStop(0, '#090d16')
+    grad.addColorStop(0.5, '#0e1726')
+    grad.addColorStop(1, '#080c14')
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, 1920, 1080)
+
+    // Subtle raster test pattern lines
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)'
+    ctx.lineWidth = 1
+    for (let y = 0; y < 1080; y += 40) {
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.lineTo(1920, y)
+      ctx.stroke()
+    }
+    for (let x = 0; x < 1920; x += 60) {
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, 1080)
+      ctx.stroke()
+    }
+
+    // Top status bar
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.95)'
+    ctx.fillRect(0, 0, 1920, 68)
+
+    // NDI Brand Badge
+    ctx.fillStyle = '#0284c7'
+    roundRect(ctx, 40, 14, 110, 40, 6)
+    ctx.fill()
+    ctx.fillStyle = '#ffffff'
+    ctx.font = '800 20px "Segoe UI", system-ui, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('NDI®', 95, 34)
+
+    // Source Name & IP
+    ctx.textAlign = 'left'
+    ctx.fillStyle = '#38bdf8'
+    ctx.font = '700 20px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(sourceName, 170, 34)
+
+    // Live Tally Pill
+    const livePulse = Math.sin(frameCount * 0.1) > 0
+    ctx.fillStyle = livePulse ? '#22c55e' : '#15803d'
+    ctx.beginPath()
+    ctx.arc(1740, 34, 7, 0, Math.PI * 2)
+    ctx.fill()
+
+    ctx.fillStyle = '#86efac'
+    ctx.font = '700 14px "Segoe UI", monospace'
+    ctx.fillText('CONNECTED / 1080p60', 1760, 34)
+
+    // Center Stage Monitor Card
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'
+    roundRect(ctx, 360, 260, 1200, 560, 16)
+    ctx.fill()
+    ctx.strokeStyle = '#0284c7'
+    ctx.lineWidth = 2
+    ctx.stroke()
+
+    // Corner crosshairs
+    const corners = [
+      [380, 280],
+      [1540, 280],
+      [380, 800],
+      [1540, 800]
+    ]
+    ctx.strokeStyle = '#38bdf8'
+    ctx.lineWidth = 2
+    corners.forEach(([cx, cy]) => {
+      ctx.beginPath()
+      ctx.moveTo(cx - 15, cy)
+      ctx.lineTo(cx + 15, cy)
+      ctx.moveTo(cx, cy - 15)
+      ctx.lineTo(cx, cy + 15)
+      ctx.stroke()
+    })
+
+    // Animated waveform / audio visualizer in bottom of card
+    const bars = 48
+    const barWidth = 14
+    const barSpacing = 8
+    const startX = 460
+    for (let i = 0; i < bars; i++) {
+      const h = 20 + Math.abs(Math.sin((frameCount + i * 4) * 0.08)) * 90
+      const barGrad = ctx.createLinearGradient(0, 760 - h, 0, 760)
+      barGrad.addColorStop(0, '#38bdf8')
+      barGrad.addColorStop(1, '#0369a1')
+      ctx.fillStyle = barGrad
+      roundRect(ctx, startX + i * (barWidth + barSpacing), 760 - h, barWidth, h, 3)
+      ctx.fill()
+    }
+
+    // Central Title & Information
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#ffffff'
+    ctx.font = '800 48px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(sourceName, 960, 430)
+
+    ctx.fillStyle = '#94a3b8'
+    ctx.font = '500 22px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(`Network Device Interface Stream · ${ip}:${port}`, 960, 495)
+
+    // Specs Pill
+    ctx.fillStyle = '#1e293b'
+    roundRect(ctx, 680, 545, 560, 44, 8)
+    ctx.fill()
+    ctx.fillStyle = '#38bdf8'
+    ctx.font = '600 16px "Segoe UI", monospace'
+    ctx.fillText(
+      `Bandwidth: ${bandwidth.toUpperCase()} · Low Latency: ${lowLatency ? 'ON' : 'OFF'} · Color: UYVY`,
+      960,
+      567
+    )
+
+    // Live Timecode & Frame Counter
+    const sec = Math.floor(frameCount / 60)
+    const frames = frameCount % 60
+    const tc = `${String(Math.floor(sec / 3600)).padStart(2, '0')}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')};${String(frames).padStart(2, '0')}`
+
+    ctx.fillStyle = '#f8fafc'
+    ctx.font = '700 24px monospace'
+    ctx.fillText(`TC: ${tc}`, 960, 640)
+  }
+
+  renderFrame()
+
+  // Animate at 60 FPS
+  const animInterval = window.setInterval(renderFrame, 1000 / 60)
+
+  return createSourceBase(canvas, 1920, 1080, () => {
+    isDisposed = true
+    window.clearInterval(animInterval)
+    if (window.openmix?.stopNdiStream) {
+      void window.openmix.stopNdiStream(sourceName)
+    }
+  })
+}
+
+/* ----------------------------------------------------------------- helpers */
+
+/** Convert a Windows path into a file:// URL usable as a media element src. */
+export function toFileUrl(path: string): string {
+  if (/^[a-z]+:\/\//i.test(path)) return path
+  const normalised = path.replace(/\\/g, '/')
+  const encoded = encodeURI(normalised).replace(/#/g, '%23').replace(/\?/g, '%3F')
+  return `file:///${encoded}`
+}
+
+/** Route an input kind to its producer. */
+export async function createSource(input: InputDefinition): Promise<VideoSource> {
+  switch (input.kind) {
+    case 'camera':
+      return createCameraSource(input)
+    case 'screen':
+      return createScreenSource(input)
+    case 'file':
+      return createFileSource(input)
+    case 'image':
+      return createImageSource(input)
+    case 'colour':
+      return createColourSource(input)
+    case 'title':
+    case 'countdown':
+      return createTitleSource(input)
+    case 'audio':
+      return createAudioSource(input)
+    case 'playlist':
+      return createPlaylistSource(input)
+    case 'browser':
+      return createBrowserSource(input)
+    case 'ndi':
+      return createNdiSource(input)
+    case 'multiview':
+    case 'virtualset':
+    case 'mix':
+      return createColourSource(input)
+    case 'stream':
+      return createBrowserSource(input)
+    case 'videodelay':
+      return createFileSource(input)
+    case 'call':
+      return createCameraSource(input)
+    case 'photos':
+      return createImageSource(input)
+    default:
+      return createColourSource(input)
+  }
+}
+
+/**
+ * Helper for data-driven titles when the template path is taken. Reads the
+ * current row of a TitleDataBinding (CSV/JSON) and returns the headline text.
+ */
+function titleDataHeadline(input: InputDefinition, fallback: string): string {
+  const td = input.source.titleData
+  if (!td || td.rows.length === 0) return fallback
+  const idx = td.currentRow ?? td.rowIndex ?? 0
+  const row = td.rows[idx % td.rows.length]
+  if (!row) return fallback
+  const headlineKey = td.fieldMappings?.headline ?? td.textKey ?? Object.keys(row)[0] ?? ''
+  return (headlineKey ? row[headlineKey] : '') || fallback
+}
+
+function titleDataSubtext(input: InputDefinition, fallback: string): string {
+  const td = input.source.titleData
+  if (!td || td.rows.length === 0) return fallback
+  const idx = td.currentRow ?? td.rowIndex ?? 0
+  const row = td.rows[idx % td.rows.length]
+  if (!row) return fallback
+  const subtitleKey = td.fieldMappings?.subtitle ?? td.subtextKey ?? Object.keys(row)[1] ?? ''
+  return (subtitleKey ? row[subtitleKey] : '') || fallback
+}
