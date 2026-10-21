@@ -1,4 +1,37 @@
+@import './inputSelect.css';
+
 :root {
+  /* OpenMix Official Brand & Design System */
+  --om-bg: #0B1120;
+  --om-sidebar: #101827;
+  --om-panel: #151F30;
+  --om-surface: #202D40;
+  --om-surface-hover: #29384E;
+  --om-border: #334155;
+
+  --om-primary: #168BFF;
+  --om-primary-hover: #0874E8;
+  --om-primary-cyan: #06B6F0;
+  --om-cyan: #16D9E3;
+  --om-teal: #19C6A3;
+  --om-orange: #FF9B45;
+
+  --om-text: #F3F7FC;
+  --om-text-secondary: #CBD5E1;
+  --om-muted: #94A3B8;
+
+  --om-live: #F04452;
+  --om-success: #25D39B;
+  --om-warning: #FFB347;
+  --om-error: #F04452;
+
+  --om-preview-border: #16D9E3;
+  --om-program-border: #F04452;
+
+  --om-audio-normal: #25D39B;
+  --om-audio-warning: #FFB347;
+  --om-audio-peak: #F04452;
+
   /* vMix signature colour palette */
   --vmix-bg-app: #12151b;
   --vmix-bg-bar: #1c222b;

@@ -1,225 +1,50 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { InputDefinition, InputKind, LayerFit, MultiViewLayerConfig, ProjectState, Rect } from '@shared/types'
-import type { DisplaySummary, MediaDeviceSummary } from '@shared/bridge'
-import {
-  calculateCustomGridLayout,
-  getMultiViewPreset,
-  moveRect,
-  resizeRectHandle,
-  type ResizeHandle
-} from '@engine/geometry'
-import { MV_PRESETS, renderTemplateThumbnail } from './multiviewPresets'
-import { isDrawable, drawFitted, type Engine } from '../state/useEngine'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { InputDefinition, InputKind, MultiViewLayerConfig, PlaylistItem, ProjectState } from '@shared/types'
+import type { DisplaySummary, MediaDeviceSummary, NdiSourceSummary } from '@shared/bridge'
 import { createInput } from '@engine/project'
 import type { Action } from '../state/reducer'
 import { suggestInputName } from '../state/reducer'
 import { getRecentInputs, addRecentInput, clearRecentInputs, type RecentInputItem } from '../state/inputHistory'
+import { getInputPresets, saveInputPreset, deleteInputPreset, type InputPresetItem } from '../sources/inputPresets'
+import {
+  SOURCE_CATEGORIES,
+  SOURCE_GROUPS,
+  getCategoryById
+} from '../sources/sourceRegistry'
 import {
   GT_CATEGORIES,
-  GT_TITLE_PRESETS,
-  type GtTabCategory,
-  type GtTitlePreset,
-  getGtPresetsByCategory,
   findGtPreset,
   drawCheckerboard,
   drawGtBadge
 } from '../media/gtTitlePresets'
-import { deleteCustomGtTitle, subscribeCustomGtTitles } from '../media/customTitles'
 import { toFileUrl } from '../media/producers'
 import {
-  IconCamera,
-  IconMonitor,
-  IconVideo,
-  IconVolumeMax,
-  IconImage,
-  IconPalette,
-  IconType,
-  IconMic,
-  IconRecent,
-  IconFolder,
-  IconClose,
-  IconBook,
-  IconMusic,
-  IconLayers
-} from './icons/UntitledIcons'
-import { DraggableModalWindow } from './DraggableModalWindow'
-import { PanelDivider } from './PanelDivider'
-import {
-  BIBLE_CANON,
+  ALL_BIBLE_BOOKS,
   BUILTIN_WORSHIP_SONGS,
-  THEMATIC_TOPICS,
-  addBibleLoadedListener,
-  detectBibleVerses,
-  findScripturesByTopicOrPrompt,
-  generateWorshipSong,
-  getAdjacentVerse,
   getMaxChapters,
   getMaxVerses,
-  getTopicVerses,
-  getVerseText,
-  parseReference,
-  type ThematicScripture
+  getVerseText
 } from '@engine/bible'
+import { getMultiViewPreset } from '@engine/geometry'
+import { MV_PRESETS } from './multiviewPresets'
+import {
+  IconFolder,
+  IconSearch,
+  IconClose,
+  IconCheck,
+  IconAlert,
+  IconMic,
+  IconMonitor
+} from './icons/UntitledIcons'
 
-interface CategoryItem {
-  id: string
-  kind: InputKind
-  label: string
-  icon: React.ComponentType<{ size?: number; className?: string }>
-}
-
-const CATEGORIES: CategoryItem[] = [
-  { id: 'recent', kind: 'file', label: 'Recent', icon: IconRecent },
-  { id: 'camera', kind: 'camera', label: 'Camera', icon: IconCamera },
-  { id: 'ndi-desktop', kind: 'ndi', label: 'NDI / Desktop Capture', icon: IconMonitor },
-  { id: 'stream', kind: 'stream', label: 'Stream / SRT', icon: IconMonitor },
-  { id: 'videodelay', kind: 'videodelay', label: 'Video Delay', icon: IconVideo },
-  { id: 'video', kind: 'file', label: 'Video', icon: IconVideo },
-  { id: 'audio-file', kind: 'file', label: 'Audio File', icon: IconVolumeMax },
-  { id: 'image', kind: 'image', label: 'Image', icon: IconImage },
-  { id: 'photos', kind: 'photos', label: 'Photos / SlideShow', icon: IconImage },
-  { id: 'virtualset', kind: 'virtualset', label: 'Virtual Set', icon: IconLayers },
-  { id: 'call', kind: 'call', label: 'Video Call', icon: IconCamera },
-  { id: 'multiview', kind: 'multiview', label: 'MultiView / Split', icon: IconLayers },
-  { id: 'bible', kind: 'title', label: 'Bible / Scripture', icon: IconBook },
-  { id: 'song', kind: 'title', label: 'Song / Worship', icon: IconMusic },
-  { id: 'playlist', kind: 'playlist', label: 'List / Playlist', icon: IconFolder },
-  { id: 'colour', kind: 'colour', label: 'Colour / Bars', icon: IconPalette },
-  { id: 'title', kind: 'title', label: 'Title / XAML', icon: IconType },
-  { id: 'browser', kind: 'browser', label: 'Web Browser', icon: IconMonitor },
-  { id: 'audio', kind: 'audio', label: 'Audio Input', icon: IconMic },
-  { id: 'countdown', kind: 'countdown', label: 'Countdown', icon: IconRecent }
-]
-
-function GtCardThumbnail({
-  preset,
-  isSelected,
-  onClick,
-  onDoubleClick,
-  onDelete
-}: {
-  preset: GtTitlePreset
-  isSelected: boolean
-  onClick: () => void
-  onDoubleClick: () => void
-  onDelete?: () => void
-}): React.JSX.Element {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-
-  useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
-    drawCheckerboard(ctx, canvas.width, canvas.height, 8)
-    preset.draw(ctx, canvas.width, canvas.height, 0, preset.defaultData)
-    drawGtBadge(ctx, 16, 16, 11)
-  }, [preset])
-
-  const isCustom = preset.category === 'Custom'
-
-  return (
-    <div
-      onClick={onClick}
-      onDoubleClick={onDoubleClick}
-      style={{
-        position: 'relative',
-        cursor: 'pointer',
-        background: isSelected ? '#1e293b' : '#0c1322',
-        border: isSelected ? '2px solid #00e5ff' : isCustom ? '1px solid #0284c7' : '1px solid #1e293b',
-        borderRadius: 4,
-        padding: 6,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        boxShadow: isSelected ? '0 0 10px rgba(0, 229, 255, 0.45)' : 'none',
-        transition: 'all 0.15s ease',
-        userSelect: 'none'
-      }}
-    >
-      <div
-        style={{
-          position: 'relative',
-          width: '100%',
-          aspectRatio: '16/9',
-          overflow: 'hidden',
-          borderRadius: 3,
-          background: '#090d16'
-        }}
-      >
-        <canvas
-          ref={canvasRef}
-          width={280}
-          height={158}
-          style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
-        />
-        {isCustom && (
-          <span
-            style={{
-              position: 'absolute',
-              top: 4,
-              left: 4,
-              fontSize: 8.5,
-              fontWeight: 800,
-              color: '#ffffff',
-              background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-              padding: '1px 5px',
-              borderRadius: 2,
-              letterSpacing: 0.5,
-              boxShadow: '0 1px 3px rgba(0,0,0,0.5)'
-            }}
-          >
-            CUSTOM
-          </span>
-        )}
-        {isCustom && onDelete && (
-          <button
-            type="button"
-            title={`Delete custom title "${preset.name}"`}
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete()
-            }}
-            style={{
-              position: 'absolute',
-              top: 4,
-              right: 4,
-              background: 'rgba(239, 68, 68, 0.9)',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: 3,
-              width: 18,
-              height: 18,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 10,
-              fontWeight: 700,
-              cursor: 'pointer'
-            }}
-          >
-            ✕
-          </button>
-        )}
-      </div>
-      <span
-        style={{
-          fontSize: 11,
-          fontWeight: isSelected ? 700 : 500,
-          color: isSelected ? '#38bdf8' : isCustom ? '#7dd3fc' : '#e2e8f0',
-          textAlign: 'center',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-          padding: '0 2px'
-        }}
-        title={preset.name}
-      >
-        {preset.name}
-      </span>
-    </div>
-  )
+export interface VMixAddInputDialogProps {
+  state: ProjectState
+  dispatch: React.Dispatch<Action>
+  engine?: unknown
+  onClose: () => void
+  onOpenGtDesigner?: () => void
+  initialCategory?: string
+  initialKind?: InputKind
 }
 
 export function VMixAddInputDialog({
@@ -227,778 +52,531 @@ export function VMixAddInputDialog({
   dispatch,
   onClose,
   onOpenGtDesigner,
-  engine
-}: {
-  state: ProjectState
-  dispatch: React.Dispatch<Action>
-  onClose: () => void
-  onOpenGtDesigner?: () => void
-  engine?: Engine
-}): React.JSX.Element {
-  const [activeCategoryId, setActiveCategoryId] = useState<string>('camera')
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
-    if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem('openmix_panel_add_input_sidebar_width')
-      if (saved) {
-        const val = parseInt(saved, 10)
-        if (!isNaN(val) && val >= 130 && val <= 340) return val
-      }
-    }
-    return 170
-  })
+  initialCategory,
+  initialKind
+}: VMixAddInputDialogProps): React.JSX.Element {
+  // ---------------------------------------------------------------- Navigation State
+  const defaultCategory = initialCategory || (initialKind === 'camera' ? 'camera' : 'camera')
+  const [activeCategoryId, setActiveCategoryId] = useState<string>(defaultCategory)
+  const [searchQuery, setSearchQuery] = useState('')
   const [name, setName] = useState('')
+
+  // ---------------------------------------------------------------- Hardware & System State
+  const [devices, setDevices] = useState<MediaDeviceSummary[]>([])
+  const [displays, setDisplays] = useState<DisplaySummary[]>([])
+  const [ndiSources, setNdiSources] = useState<NdiSourceSummary[]>([])
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
+
+  // ---------------------------------------------------------------- Form State per Category
+  // Camera
   const [deviceId, setDeviceId] = useState('')
+  const [cameraResolution, setCameraResolution] = useState('1920x1080')
+  const [cameraFrameRate, setCameraFrameRate] = useState('60p')
+  const [cameraFormat, setCameraFormat] = useState('Default')
+  const [cameraAudioDevice, setCameraAudioDevice] = useState('')
+
+  // NDI / Desktop
+  const [ndiSubTab, setNdiSubTab] = useState<'ndi' | 'desktop' | 'window'>('desktop')
+  const [selectedNdiSource, setSelectedNdiSource] = useState('')
+  const [ndiCustomIp, setNdiCustomIp] = useState('')
+  const [ndiCustomPort, setNdiCustomPort] = useState(5961)
+  const [ndiLowBandwidth, setNdiLowBandwidth] = useState(false)
+  const [ndiAudioOnly, setNdiAudioOnly] = useState(false)
+  const [selectedDesktopSourceId, setSelectedDesktopSourceId] = useState('')
+  const [windowCaptureMethod, setWindowCaptureMethod] = useState<'default' | 'gdi' | 'wgc' | 'dwm'>('wgc')
+
+  // Stream / SRT
+  const [streamType, setStreamType] = useState<'rtmp' | 'rtsp' | 'srt' | 'udp' | 'tcp'>('srt')
+  const [srtMode, setSrtMode] = useState<'caller' | 'listener' | 'rendezvous'>('caller')
+  const [streamUrl, setStreamUrl] = useState('')
+  const [srtPort, setSrtPort] = useState(9000)
+  const [srtLatency, setSrtLatency] = useState(120)
+  const [srtPassphrase, setSrtPassphrase] = useState('')
+  const [streamLowLatency, setStreamLowLatency] = useState(true)
+
+  // Video Delay
+  const [delayInputId, setDelayInputId] = useState('')
+  const [delayDuration, setDelayDuration] = useState(5)
+  const [delaySpeed, setDelaySpeed] = useState(1.0)
+  const [delaySaveSeconds, setDelaySaveSeconds] = useState(15)
+
+  // Video / Audio Files
   const [filePath, setFilePath] = useState('')
-  const [colour, setColour] = useState('#1e6fd9')
-  const [colourPattern, setColourPattern] = useState<'solid' | 'bars' | 'grid'>('solid')
-  const [playlistItems, setPlaylistItems] = useState<import('@shared/types').PlaylistItem[]>([])
-  const [playlistAutoAdvance, setPlaylistAutoAdvance] = useState(true)
-  const [browserUrl, setBrowserUrl] = useState('https://openmix.live')
-  const [countdownMinutes, setCountdownMinutes] = useState(5)
-  const [gtCategory, setGtCategory] = useState<GtTabCategory>('GT Title')
-  const [gtSearchQuery, setGtSearchQuery] = useState('')
-  const [selectedGtPresetId, setSelectedGtPresetId] = useState<string>('gt-title-action-red')
-  const [gtOverlayNumber, setGtOverlayNumber] = useState<number>(1)
-  const [gtCustomFilePath, setGtCustomFilePath] = useState<string>('')
-  const [titleText, setTitleText] = useState('ALEXANDER SMITH')
-  const [titleSubtext, setTitleSubtext] = useState('Executive Producer · Live Broadcast')
-  const [titleColour, setTitleColour] = useState('#ffffff')
-  const [titleBackground, setTitleBackground] = useState('rgba(10, 25, 47, 0.92)')
-  const [, setCustomTitlesTick] = useState(0)
+  const [fileLoop, setFileLoop] = useState(true)
+  const [fileAudioMute, setFileAudioMute] = useState(false)
+  const [fileAudioVolume, setFileAudioVolume] = useState(100)
+  const [fileAudioBus, setFileAudioBus] = useState<'M' | 'A' | 'B'>('M')
 
-  useEffect(() => {
-    return subscribeCustomGtTitles(() => {
-      setCustomTitlesTick((t) => t + 1)
-    })
-  }, [])
+  // Image & Photos
+  const [imageSizingMode, setImageSizingMode] = useState<'contain' | 'cover' | 'fill' | 'none'>('contain')
+  const [photosFolderPath, setPhotosFolderPath] = useState('')
+  const [photosInterval, setPhotosInterval] = useState(5)
+  const [photosTransition, setPhotosTransition] = useState<'fade' | 'cut' | 'slide' | 'zoom'>('fade')
 
-  // Bible / Scripture input state
-  const [bibleSubMode, setBibleSubMode] = useState<'manual' | 'ai'>('manual')
+  // Virtual Set
+  const [virtualSetPreset, setVirtualSetPreset] = useState('modern-studio')
+  const [virtualSetAngle, setVirtualSetAngle] = useState<'A' | 'B' | 'C' | 'D'>('A')
+  const [virtualSetTalentInput, setVirtualSetTalentInput] = useState('')
+  const [virtualSetScreenInput, setVirtualSetScreenInput] = useState('')
+
+  // Video Call
+  const [callGuestName, setCallGuestName] = useState('Remote Guest')
+  const [callPassword, setCallPassword] = useState('openmix-call-9284')
+  const [callReturnVideo, setCallReturnVideo] = useState<'pgm' | 'pvw' | 'clean'>('pgm')
+  const [callReturnAudio, setCallReturnAudio] = useState<'master' | 'auxA'>('master')
+  const [callBandwidth, setCallBandwidth] = useState<'high' | 'standard' | 'low'>('high')
+
+  // MultiView
+  const [mvTemplate, setMvTemplate] = useState('2-box-pip')
+  const [mvGap, setMvGap] = useState(12)
+  const [mvMargin, setMvMargin] = useState(24)
+  const [mvLayers, setMvLayers] = useState<MultiViewLayerConfig[]>([
+    {
+      id: 'layer-1',
+      index: 1,
+      enabled: true,
+      inputId: null,
+      rect: { x: 0, y: 0, width: 1, height: 1 },
+      crop: { top: 0, bottom: 0, left: 0, right: 0 },
+      opacity: 1
+    },
+    {
+      id: 'layer-2',
+      index: 2,
+      enabled: true,
+      inputId: null,
+      rect: { x: 0.65, y: 0.65, width: 0.32, height: 0.32 },
+      crop: { top: 0, bottom: 0, left: 0, right: 0 },
+      opacity: 1
+    }
+  ])
+
+  // Bible / Scripture
+  const [bibleTranslation, setBibleTranslation] = useState('KJV')
   const [bibleBook, setBibleBook] = useState('John')
   const [bibleChapter, setBibleChapter] = useState(3)
   const [bibleVerse, setBibleVerse] = useState(16)
-  const [bibleTranslation, setBibleTranslation] = useState('KJV')
   const [bibleDisplayMode, setBibleDisplayMode] = useState<'lower-third' | 'full-screen' | 'split-screen'>('lower-third')
-  const [bibleTheme, setBibleTheme] = useState<'sanctuary' | 'modern-dark' | 'broadcast-blue' | 'warm-gold'>('sanctuary')
-  const [bibleAutoDetect, setBibleAutoDetect] = useState(true)
-  const [bibleSearchQuery, setBibleSearchQuery] = useState('')
-  const [bibleAiTopic, setBibleAiTopic] = useState('Faith & Trust')
-  const [bibleAiPrompt, setBibleAiPrompt] = useState('')
-  const [bibleAiResults, setBibleAiResults] = useState<ThematicScripture[]>(() =>
-    getTopicVerses('faith', 'KJV')
+  const [bibleTheme, setBibleTheme] = useState<'sanctuary' | 'warm-gold' | 'modern-dark' | 'broadcast-blue'>('sanctuary')
+
+  // Song / Worship
+  const [selectedHymn, setSelectedHymn] = useState(BUILTIN_WORSHIP_SONGS[0]?.title || 'Amazing Grace')
+  const [songTitle, setSongTitle] = useState(BUILTIN_WORSHIP_SONGS[0]?.title || 'Amazing Grace')
+  const [songAuthor, setSongAuthor] = useState(BUILTIN_WORSHIP_SONGS[0]?.author || 'John Newton')
+  const [songLyricsText, setSongLyricsText] = useState(
+    BUILTIN_WORSHIP_SONGS[0]?.slides.join('\n\n---\n\n') ||
+      'Amazing grace! How sweet the sound\nThat saved a wretch like me!\nI once was lost, but now am found;\nWas blind, but now I see.\n\n---\n\nThrough many dangers, toils and snares,\nI have already come;\n’Tis grace hath brought me safe thus far,\nAnd grace will lead me home.'
   )
-  const [, setBibleUpdateTick] = useState(0)
+  const [songDisplayMode, setSongDisplayMode] = useState<'lower-third' | 'full-screen' | 'split-screen'>('full-screen')
+  const [songTheme, setSongTheme] = useState<'sanctuary' | 'warm-gold' | 'modern-dark' | 'broadcast-blue'>('sanctuary')
 
+  // Playlist
+  const [playlistItems, setPlaylistItems] = useState<PlaylistItem[]>([])
+  const [playlistAutoAdvance, setPlaylistAutoAdvance] = useState(true)
+
+  // Colour / Bars
+  const [colour, setColour] = useState('#000000')
+  const [colourPattern, setColourPattern] = useState<'solid' | 'bars' | 'grid' | 'gradient'>('solid')
+  const [gradientColor2, setGradientColor2] = useState('#06b6f0')
+  const [gradientType, setGradientType] = useState<'linear-h' | 'linear-v' | 'radial'>('linear-h')
+
+  // Title / XAML
+  const [selectedGtCategory, setSelectedGtCategory] = useState<string>('All')
+  const [selectedGtPresetId, setSelectedGtPresetId] = useState('title-2-action-red')
+  const [titleText, setTitleText] = useState('OPENMIX BROADCAST')
+  const [titleSubtext, setTitleSubtext] = useState('LIVE VIDEO MIXER')
+  const [titleColour, setTitleColour] = useState('#ffffff')
+  const [titleBackground, setTitleBackground] = useState('#1e293b')
+  const [gtOverlayNumber, setGtOverlayNumber] = useState<number | null>(1)
+
+  // Web Browser
+  const [browserUrl, setBrowserUrl] = useState('https://openmix.live')
+  const [browserWidth, setBrowserWidth] = useState(1920)
+  const [browserHeight, setBrowserHeight] = useState(1080)
+  const [browserTransparent, setBrowserTransparent] = useState(true)
+
+  // Audio Input (Mic)
+  const [audioDeviceId, setAudioDeviceId] = useState('')
+  const [audioInputGain, setAudioInputGain] = useState(0)
+  const [audioInputMute, setAudioInputMute] = useState(false)
+  const [audioInputChannels, setAudioInputChannels] = useState<'stereo' | 'mono-left' | 'mono-right'>('stereo')
+
+  // Countdown
+  const [countdownMode, setCountdownMode] = useState<'countdown' | 'countup' | 'time'>('countdown')
+  const [countdownMinutes, setCountdownMinutes] = useState(5)
+  const [countdownSeconds, setCountdownSeconds] = useState(0)
+  const [countdownTitle, setCountdownTitle] = useState('BROADCAST STARTS IN')
+  const [countdownOnComplete, setCountdownOnComplete] = useState<'stop' | 'loop' | 'ftb'>('stop')
+
+  // Presets & History
+  const [recentItems, setRecentItems] = useState<RecentInputItem[]>([])
+  const [userPresets, setUserPresets] = useState<InputPresetItem[]>([])
+
+  // ---------------------------------------------------------------- Preview Refs
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null)
+  const colourCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const gtCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const countdownCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const mvCanvasRef = useRef<HTMLCanvasElement | null>(null)
+
+  // ---------------------------------------------------------------- Device Discovery Effect
   useEffect(() => {
-    return addBibleLoadedListener(() => {
-      setBibleUpdateTick((t) => t + 1)
-    })
-  }, [])
-
-  // Worship Song input state
-  const [songSubMode, setSongSubMode] = useState<'library' | 'ai'>('library')
-  const [songSearchFilter, setSongSearchFilter] = useState('')
-  const [songSelectedId, setSongSelectedId] = useState(BUILTIN_WORSHIP_SONGS[0]?.id ?? 'amazing-grace')
-  const [songTitle, setSongTitle] = useState(BUILTIN_WORSHIP_SONGS[0]?.title ?? 'Amazing Grace')
-  const [songAuthor, setSongAuthor] = useState(BUILTIN_WORSHIP_SONGS[0]?.author ?? 'John Newton')
-  const [songLyricsText, setSongLyricsText] = useState((BUILTIN_WORSHIP_SONGS[0]?.slides ?? []).join('\n---\n'))
-  const [songDisplayMode, setSongDisplayMode] = useState<'lower-third' | 'full-screen' | 'split-screen'>('lower-third')
-  const [songTheme, setSongTheme] = useState<'sanctuary' | 'modern-dark' | 'broadcast-blue' | 'warm-gold'>('sanctuary')
-  const [songAiTheme, setSongAiTheme] = useState('Grace & Redemption')
-  const [songAiStyle, setSongAiStyle] = useState('contemporary')
-
-  // NDI / Local Desktop Capture category state.
-  // The category id is `ndi-desktop`; the sub-tab picks what gets created on
-  // Add — `ndi` builds an ndi input, `desktop` builds a screen input.
-  const [ndiSubTab, setNdiSubTab] = useState<'ndi' | 'desktop'>('ndi')
-  const [ndiSources, setNdiSources] = useState<import('@shared/bridge').NdiSourceSummary[]>([])
-  const [selectedNdiSource, setSelectedNdiSource] = useState<string>('')
-  const [ndiCustomIp, setNdiCustomIp] = useState<string>('192.168.1.120')
-  const [ndiCustomPort, setNdiCustomPort] = useState<number>(5961)
-  const [ndiScanning, setNdiScanning] = useState(false)
-  // vMix-style NDI options (low-bandwidth mode, audio-only, PsF, larger
-  // buffer, FEIM) and a "Number" field for assigning the next input slot.
-  const [ndiLowBandwidth, setNdiLowBandwidth] = useState(false)
-  const [ndiAudioOnly, setNdiAudioOnly] = useState(false)
-  const [ndiPsf, setNdiPsf] = useState(false)
-  const [ndiIncreaseBuffer, setNdiIncreaseBuffer] = useState(false)
-  const [ndiFeim, setNdiFeim] = useState(false)
-  // Local desktop capture: window capture method + assigned number.
-  const [windowCaptureMethod, setWindowCaptureMethod] = useState<'default' | 'gdi' | 'wgc' | 'dwm' | 'magnifier' | 'printwindow'>('default')
-  const [selectedDesktopSourceId, setSelectedDesktopSourceId] = useState<string>('')
-  const [inputNumber, setInputNumber] = useState<number>(() => state.inputs.length + 1)
-
-  // MultiView composite input state
-  const [mvTemplate, setMvTemplate] = useState<string>('2-box')
-  const [mvCustomRows, setMvCustomRows] = useState<number>(2)
-  const [mvCustomCols, setMvCustomCols] = useState<number>(2)
-  const [mvGap, setMvGap] = useState<number>(0.015)
-  const [mvMargin, setMvMargin] = useState<number>(0.02)
-  const [mvBorderRadius, setMvBorderRadius] = useState<number>(0)
-  const [selectedMvLayerIndex, setSelectedMvLayerIndex] = useState<number>(1)
-  const [mvZoom, setMvZoom] = useState<number>(1.0)
-  const [mvLayers, setMvLayers] = useState<MultiViewLayerConfig[]>(() => {
-    const rects = getMultiViewPreset('2-box')
-    return Array.from({ length: 10 }, (_, i) => {
-      const idx = i + 1
-      const rect = rects[i] ?? { x: 0, y: 0, width: 1, height: 1 }
-      const assignedInputId = idx <= rects.length ? (state.inputs[i]?.id ?? null) : null
-      return {
-        id: `mv-layer-${idx}`,
-        index: idx,
-        enabled: Boolean(assignedInputId),
-        inputId: assignedInputId,
-        rect: { ...rect },
-        crop: { top: 0, right: 0, bottom: 0, left: 0 },
-        opacity: 1,
-        borderRadius: 0,
-        fit: 'cover' as LayerFit
-      }
-    })
-  })
-
-  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null)
-  const previewFrameRef = useRef<HTMLDivElement | null>(null)
-  const sliderTrackRef = useRef<HTMLDivElement | null>(null)
-  const dragRef = useRef<{
-    mode: 'move' | 'resize'
-    handle?: ResizeHandle
-    pointerId: number
-    startX: number
-    startY: number
-    rect: Rect
-  } | null>(null)
-
-  const handleApplyTemplate = useCallback((tpl: string) => {
-    setMvTemplate(tpl)
-    const rects =
-      tpl === 'custom-grid'
-        ? calculateCustomGridLayout(mvCustomRows, mvCustomCols, mvGap, mvMargin)
-        : getMultiViewPreset(tpl)
-    setMvLayers((prev) =>
-      Array.from({ length: 10 }, (_, i) => {
-        const idx = i + 1
-        const existing = prev.find((l) => l.index === idx) ?? {
-          id: `mv-layer-${idx}`,
-          index: idx,
-          enabled: false,
-          inputId: null,
-          rect: { x: 0, y: 0, width: 1, height: 1 },
-          crop: { top: 0, right: 0, bottom: 0, left: 0 },
-          opacity: 1,
-          borderRadius: 0,
-          fit: 'cover' as LayerFit
-        }
-        if (i < rects.length) {
-          const assigned = existing.inputId ?? (state.inputs[i]?.id ?? null)
-          return {
-            ...existing,
-            enabled: Boolean(assigned),
-            inputId: assigned,
-            rect: { ...rects[i]! },
-            borderRadius: mvBorderRadius
+    async function loadHardware() {
+      try {
+        if (typeof window !== 'undefined' && window.openmix?.listDevices) {
+          const listing = await window.openmix.listDevices()
+          const allDevs: MediaDeviceSummary[] = [
+            ...(listing.cameras || []),
+            ...(listing.microphones || [])
+          ]
+          setDevices(allDevs)
+          if (listing.cameras && listing.cameras.length > 0 && !deviceId) {
+            setDeviceId(listing.cameras[0].deviceId)
+          }
+          if (listing.microphones && listing.microphones.length > 0 && !audioDeviceId) {
+            setAudioDeviceId(listing.microphones[0].deviceId)
+          }
+          if (listing.screens && listing.screens.length > 0) {
+            setDisplays(listing.screens)
+            if (!selectedDesktopSourceId) {
+              setSelectedDesktopSourceId(listing.screens[0].id)
+            }
           }
         }
-        return {
-          ...existing,
-          enabled: false
+      } catch (err) {
+        console.warn('[AddInput] Failed to list devices:', err)
+      }
+
+      try {
+        if (typeof window !== 'undefined' && window.openmix?.discoverNdiSources) {
+          const sources = await window.openmix.discoverNdiSources()
+          setNdiSources(sources)
+          if (sources.length > 0 && !selectedNdiSource) {
+            setSelectedNdiSource(sources[0].name)
+          }
         }
-      })
-    )
-  }, [mvCustomRows, mvCustomCols, mvGap, mvMargin, mvBorderRadius, state.inputs])
-
-  const selectedMvLayer = mvLayers.find((l) => l.index === selectedMvLayerIndex) ?? mvLayers[0]!
-
-  const beginDrag =
-    (mode: 'move' | 'resize', handle: ResizeHandle = 'se') =>
-    (event: React.PointerEvent<HTMLElement>): void => {
-      event.preventDefault()
-      event.stopPropagation()
-      if (!previewFrameRef.current) return
-      event.currentTarget.setPointerCapture(event.pointerId)
-      dragRef.current = {
-        mode,
-        handle,
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        rect: { ...selectedMvLayer.rect }
+      } catch {
+        // ignore
       }
     }
 
-  const moveDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    const drag = dragRef.current
-    const frame = previewFrameRef.current
-    if (!drag || !frame || drag.pointerId !== event.pointerId) return
-    const bounds = frame.getBoundingClientRect()
-    if (bounds.width <= 0 || bounds.height <= 0) return
-    const dx = (event.clientX - drag.startX) / bounds.width
-    const dy = (event.clientY - drag.startY) / bounds.height
-    const nextRect =
-      drag.mode === 'move'
-        ? moveRect(drag.rect, dx, dy)
-        : resizeRectHandle(drag.rect, dx, dy, drag.handle ?? 'se', false)
+    loadHardware()
+    setRecentItems(getRecentInputs())
+    setUserPresets(getInputPresets())
+  }, [])
 
-    setMvLayers((prev) =>
-      prev.map((l) => (l.index === selectedMvLayerIndex ? { ...l, rect: nextRect } : l))
-    )
-  }
+  // ---------------------------------------------------------------- Camera Stream Hook
+  useEffect(() => {
+    let stream: MediaStream | null = null
+    let cancelled = false
 
-  const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (dragRef.current?.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    if (activeCategoryId === 'camera' && deviceId) {
+      const constraints: MediaStreamConstraints = {
+        video: { deviceId: { exact: deviceId } },
+        audio: false
+      }
+      navigator.mediaDevices
+        ?.getUserMedia(constraints)
+        .then((s) => {
+          if (cancelled) {
+            s.getTracks().forEach((t) => t.stop())
+            return
+          }
+          stream = s
+          if (cameraVideoRef.current) {
+            cameraVideoRef.current.srcObject = s
+          }
+        })
+        .catch((err) => {
+          console.warn('[CameraPreview] Live feed error:', err)
+        })
     }
-    dragRef.current = null
-  }
 
-  const handleTrackPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
-    const track = sliderTrackRef.current
-    if (!track) return
-    const bounds = track.getBoundingClientRect()
-    const updateZoom = (clientY: number): void => {
-      const frac = 1 - Math.max(0, Math.min(1, (clientY - bounds.top) / bounds.height))
-      setMvZoom(0.5 + frac * 2.0)
+    return () => {
+      cancelled = true
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop())
+      }
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = null
+      }
     }
-    updateZoom(event.clientY)
-    const onPointerMove = (e: PointerEvent): void => updateZoom(e.clientY)
-    const onPointerUp = (): void => {
-      window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', onPointerUp)
-    }
-    window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', onPointerUp)
-  }
+  }, [activeCategoryId, deviceId])
 
-  // Live render loop for MultiView canvas
+  // ---------------------------------------------------------------- Colour / Bars Preview Hook
+  useEffect(() => {
+    if (activeCategoryId !== 'colour') return
+    const canvas = colourCanvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const w = canvas.width
+    const h = canvas.height
+
+    ctx.clearRect(0, 0, w, h)
+
+    if (colourPattern === 'solid') {
+      ctx.fillStyle = colour || '#000000'
+      ctx.fillRect(0, 0, w, h)
+    } else if (colourPattern === 'bars') {
+      const bars = ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0']
+      const barW = w / bars.length
+      bars.forEach((c, i) => {
+        ctx.fillStyle = c
+        ctx.fillRect(i * barW, 0, barW, h * 0.75)
+      })
+      // Lower test signals
+      const lower = ['#0000c0', '#131313', '#c000c0', '#131313', '#00c0c0', '#131313', '#c0c0c0']
+      lower.forEach((c, i) => {
+        ctx.fillStyle = c
+        ctx.fillRect(i * barW, h * 0.75, barW, h * 0.25)
+      })
+    } else if (colourPattern === 'grid') {
+      ctx.fillStyle = '#0f172a'
+      ctx.fillRect(0, 0, w, h)
+      ctx.strokeStyle = '#334155'
+      ctx.lineWidth = 1
+      for (let x = 0; x <= w; x += 32) {
+        ctx.beginPath()
+        ctx.moveTo(x, 0)
+        ctx.lineTo(x, h)
+        ctx.stroke()
+      }
+      for (let y = 0; y <= h; y += 32) {
+        ctx.beginPath()
+        ctx.moveTo(0, y)
+        ctx.lineTo(w, y)
+        ctx.stroke()
+      }
+      ctx.strokeStyle = '#06b6f0'
+      ctx.lineWidth = 2
+      ctx.strokeRect(w * 0.1, h * 0.1, w * 0.8, h * 0.8)
+    } else if (colourPattern === 'gradient') {
+      let grad: CanvasGradient
+      if (gradientType === 'linear-h') {
+        grad = ctx.createLinearGradient(0, 0, w, 0)
+      } else if (gradientType === 'linear-v') {
+        grad = ctx.createLinearGradient(0, 0, 0, h)
+      } else {
+        grad = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, w / 2)
+      }
+      grad.addColorStop(0, colour || '#000000')
+      grad.addColorStop(1, gradientColor2 || '#06b6f0')
+      ctx.fillStyle = grad
+      ctx.fillRect(0, 0, w, h)
+    }
+  }, [activeCategoryId, colour, colourPattern, gradientColor2, gradientType])
+
+  // ---------------------------------------------------------------- Title Preview Hook
+  useEffect(() => {
+    if (activeCategoryId !== 'title') return
+    const canvas = gtCanvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const w = canvas.width
+    const h = canvas.height
+
+    ctx.clearRect(0, 0, w, h)
+    drawCheckerboard(ctx, w, h, 8)
+
+    const preset = findGtPreset(selectedGtPresetId)
+    if (preset) {
+      preset.draw(ctx, w, h, 0, {
+        headline: titleText || preset.headline,
+        description: titleSubtext || preset.description,
+        primaryColor: titleColour || preset.primaryColor,
+        backgroundColor: titleBackground || preset.backgroundColor
+      })
+      drawGtBadge(ctx, 16, 16, 11)
+    } else {
+      ctx.fillStyle = titleBackground || '#1e293b'
+      ctx.fillRect(20, h - 70, w - 40, 50)
+      ctx.fillStyle = titleColour || '#ffffff'
+      ctx.font = 'bold 18px Segoe UI, sans-serif'
+      ctx.fillText(titleText || 'TITLE HEADLINE', 32, h - 45)
+      ctx.font = '12px Segoe UI, sans-serif'
+      ctx.fillStyle = '#94a3b8'
+      ctx.fillText(titleSubtext || 'Subtitle description text', 32, h - 28)
+    }
+  }, [activeCategoryId, selectedGtPresetId, titleText, titleSubtext, titleColour, titleBackground])
+
+  // ---------------------------------------------------------------- Countdown Preview Hook
+  useEffect(() => {
+    if (activeCategoryId !== 'countdown') return
+    const canvas = countdownCanvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const w = canvas.width
+    const h = canvas.height
+
+    ctx.fillStyle = '#0b1120'
+    ctx.fillRect(0, 0, w, h)
+
+    ctx.fillStyle = '#64748b'
+    ctx.font = 'bold 13px ui-sans-serif, system-ui'
+    ctx.textAlign = 'center'
+    ctx.fillText(countdownTitle.toUpperCase(), w / 2, h / 2 - 24)
+
+    const mm = String(countdownMinutes).padStart(2, '0')
+    const ss = String(countdownSeconds).padStart(2, '0')
+    ctx.fillStyle = '#06b6f0'
+    ctx.font = 'bold 52px ui-monospace, SFMono-Regular, monospace'
+    ctx.fillText(`${mm}:${ss}`, w / 2, h / 2 + 28)
+  }, [activeCategoryId, countdownMinutes, countdownSeconds, countdownTitle])
+
+  // ---------------------------------------------------------------- MultiView Preview Hook
   useEffect(() => {
     if (activeCategoryId !== 'multiview') return
-    let animId = 0
+    const canvas = mvCanvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const w = canvas.width
+    const h = canvas.height
 
-    const renderLoop = (): void => {
-      const canvas = previewCanvasRef.current
-      if (canvas) {
-        const ctx = canvas.getContext('2d')
-        if (ctx) {
-          const width = canvas.width || 640
-          const height = canvas.height || 360
+    ctx.fillStyle = '#060b13'
+    ctx.fillRect(0, 0, w, h)
 
-          ctx.fillStyle = '#040711'
-          ctx.fillRect(0, 0, width, height)
+    const rects = getMultiViewPreset(mvTemplate)
+    rects.forEach((rect, idx) => {
+      const rx = rect.x * w
+      const ry = rect.y * h
+      const rw = rect.width * w
+      const rh = rect.height * h
 
-          // Background grid guide
-          ctx.strokeStyle = '#111827'
-          ctx.lineWidth = 1
-          ctx.beginPath()
-          ctx.moveTo(width / 2, 0)
-          ctx.lineTo(width / 2, height)
-          ctx.moveTo(0, height / 2)
-          ctx.lineTo(width, height / 2)
-          ctx.stroke()
+      ctx.fillStyle = '#1e293b'
+      ctx.fillRect(rx + 2, ry + 2, rw - 4, rh - 4)
+      ctx.strokeStyle = idx === 0 ? '#06b6f0' : '#475569'
+      ctx.lineWidth = 1.5
+      ctx.strokeRect(rx + 2, ry + 2, rw - 4, rh - 4)
 
-          for (const layer of mvLayers) {
-            if (!layer.enabled || !layer.inputId) continue
-            const targetInput = state.inputs.find((i) => i.id === layer.inputId)
-            const source = engine?.sources.get(layer.inputId)
-            const dx = layer.rect.x * width
-            const dy = layer.rect.y * height
-            const dw = layer.rect.width * width
-            const dh = layer.rect.height * height
-
-            if (source?.element && isDrawable(source.element)) {
-              try {
-                drawFitted(ctx, source, layer, width, height)
-              } catch {
-                ctx.fillStyle = '#1e293b'
-                ctx.fillRect(dx, dy, dw, dh)
-              }
-            } else if (targetInput?.source.colour) {
-              ctx.save()
-              const rad = layer.borderRadius ?? mvBorderRadius
-              if (rad > 0 && typeof ctx.roundRect === 'function') {
-                ctx.beginPath()
-                ctx.roundRect(dx, dy, dw, dh, rad * (width / 1920))
-                ctx.clip()
-              }
-              ctx.fillStyle = targetInput.source.colour
-              ctx.fillRect(dx, dy, dw, dh)
-              ctx.restore()
-            } else {
-              ctx.save()
-              const rad = layer.borderRadius ?? mvBorderRadius
-              if (rad > 0 && typeof ctx.roundRect === 'function') {
-                ctx.beginPath()
-                ctx.roundRect(dx, dy, dw, dh, rad * (width / 1920))
-                ctx.clip()
-              }
-              ctx.fillStyle = '#0f172a'
-              ctx.fillRect(dx, dy, dw, dh)
-              ctx.fillStyle = '#94a3b8'
-              ctx.font = 'bold 12px sans-serif'
-              ctx.textAlign = 'center'
-              ctx.textBaseline = 'middle'
-              ctx.fillText(targetInput?.name ?? `Input ${layer.index}`, dx + dw / 2, dy + dh / 2)
-              ctx.restore()
-            }
-
-            // Box number badge
-            ctx.save()
-            ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'
-            ctx.fillRect(dx + 4, dy + 4, 22, 17)
-            ctx.strokeStyle = '#38bdf8'
-            ctx.lineWidth = 1
-            ctx.strokeRect(dx + 4, dy + 4, 22, 17)
-            ctx.fillStyle = '#38bdf8'
-            ctx.font = 'bold 11px sans-serif'
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'middle'
-            ctx.fillText(String(layer.index), dx + 15, dy + 12.5)
-            ctx.restore()
-          }
-        }
-      }
-      animId = requestAnimationFrame(renderLoop)
-    }
-
-    animId = requestAnimationFrame(renderLoop)
-    return () => cancelAnimationFrame(animId)
-  }, [activeCategoryId, mvLayers, state.inputs, engine, mvBorderRadius])
-
-  const [cameras, setCameras] = useState<MediaDeviceSummary[]>([])
-  const [microphones, setMicrophones] = useState<MediaDeviceSummary[]>([])
-  const [screens, setScreens] = useState<DisplaySummary[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [recentItems, setRecentItems] = useState<RecentInputItem[]>([])
-  const [selectedRecentId, setSelectedRecentId] = useState<string | null>(null)
-
-  // Stream / SRT state
-  const [streamType, setStreamType] = useState<'srt' | 'rtsp' | 'rtmp' | 'udp'>('srt')
-  const [streamUrl, setStreamUrl] = useState<string>('srt://127.0.0.1:9000')
-  const [srtMode, setSrtMode] = useState<'caller' | 'listener' | 'rendezvous'>('caller')
-  const [srtPort, setSrtPort] = useState<number>(9000)
-  const [srtLatency, setSrtLatency] = useState<number>(120)
-  const [srtPassphrase, setSrtPassphrase] = useState<string>('')
-  const [streamLowLatency, setStreamLowLatency] = useState<boolean>(true)
-
-  // Video Delay state
-  const [delayDuration, setDelayDuration] = useState<number>(10)
-  const [delaySpeed, setDelaySpeed] = useState<number>(100)
-  const [delaySaveSeconds, setDelaySaveSeconds] = useState<number>(10)
-
-  // Virtual Set state
-  const [virtualSetPreset, setVirtualSetPreset] = useState<string>('Studio 1 — Newsroom')
-  const [virtualSetAngle, setVirtualSetAngle] = useState<'A' | 'B' | 'C' | 'D'>('A')
-  const [virtualSetTalentInput, setVirtualSetTalentInput] = useState<string>(state.inputs[0]?.id ?? '')
-  const [virtualSetScreenInput, setVirtualSetScreenInput] = useState<string>(state.inputs[1]?.id ?? '')
-
-  // Video Call state
-  const [callPassword, setCallPassword] = useState<string>(() => Math.floor(10000000 + Math.random() * 90000000).toString())
-  const [callGuestName, setCallGuestName] = useState<string>('Remote Guest')
-  const [callReturnVideo, setCallReturnVideo] = useState<string>('Output 1 (Program)')
-  const [callReturnAudio, setCallReturnAudio] = useState<string>('Master (Mix-Minus)')
-  const [callBandwidth, setCallBandwidth] = useState<string>('Medium (2.5 Mbps)')
-
-  // Photos / SlideShow state
-  const [photosFolderPath, setPhotosFolderPath] = useState<string>('C:\\Photos\\SlideShow')
-  const [photosInterval, setPhotosInterval] = useState<number>(5)
-  const [photosTransition, setPhotosTransition] = useState<string>('fade')
-
-  const activeCategory = CATEGORIES.find((c) => c.id === activeCategoryId) ?? CATEGORIES[0]!
-  const selectedKind = activeCategory.kind
-
-  useEffect(() => {
-    if (activeCategoryId === 'recent') {
-      setRecentItems(getRecentInputs())
-    } else if (activeCategoryId === 'audio-file') {
-      setName(`Audio ${state.inputs.filter((i) => i.kind === 'file' || i.kind === 'audio').length + 1}`)
-    } else if (activeCategoryId === 'stream') {
-      setName(`Stream [${streamType.toUpperCase()}]`)
-    } else if (activeCategoryId === 'videodelay') {
-      setName(`Video Delay (${delayDuration}s)`)
-    } else if (activeCategoryId === 'virtualset') {
-      setName(`Virtual Set — ${virtualSetPreset}`)
-    } else if (activeCategoryId === 'call') {
-      setName(`Call — ${callGuestName}`)
-    } else if (activeCategoryId === 'photos') {
-      setName('SlideShow / Photos')
-    } else if (activeCategoryId === 'title') {
-      if (gtCustomFilePath) {
-        const base = gtCustomFilePath.split(/[/|\\]/).pop() ?? 'Custom Title'
-        setName(base)
-      } else {
-        const preset = findGtPreset(selectedGtPresetId)
-        setName(preset?.name ?? 'GT Title')
-      }
-    } else if (activeCategoryId === 'bible') {
-      setName(`Bible — ${bibleBook} ${bibleChapter}:${bibleVerse} (${bibleTranslation})`)
-    } else if (activeCategoryId === 'song') {
-      setName(`Song — ${songTitle}`)
-    } else if (activeCategoryId === 'ndi-desktop') {
-      if (ndiSubTab === 'ndi') {
-        setName(selectedNdiSource ? `NDI — ${selectedNdiSource}` : 'NDI Video Feed')
-      } else {
-        const sel = screens.find((s) => s.id === selectedDesktopSourceId)
-        setName(sel ? `Capture — ${sel.name}` : 'Desktop Capture')
-      }
-    } else if (activeCategoryId === 'multiview') {
-      setName(`MultiView Split — ${mvTemplate.toUpperCase()}`)
-    } else {
-      setName(suggestInputName(state, selectedKind))
-    }
-  }, [activeCategoryId, selectedKind, state, selectedGtPresetId, gtCustomFilePath, bibleBook, bibleChapter, bibleVerse, bibleTranslation, songTitle, selectedNdiSource, mvTemplate, ndiSubTab, selectedDesktopSourceId, screens, streamType, delayDuration, virtualSetPreset, callGuestName])
-
-  useEffect(() => {
-    if (activeCategoryId === 'title' && !gtCustomFilePath) {
-      const preset = findGtPreset(selectedGtPresetId)
-      if (preset) {
-        setName(preset.name)
-        setTitleText(preset.headline)
-        setTitleSubtext(preset.description)
-        setTitleColour(preset.primaryColor)
-        setTitleBackground(preset.backgroundColor)
-      }
-    }
-  }, [selectedGtPresetId, activeCategoryId, gtCustomFilePath])
-
-  const browseGtTemplate = async (): Promise<void> => {
-    const result = await window.openmix?.pickFile({
-      title: 'Browse Title Template',
-      filters: [
-        { name: 'vMix Title Files (*.gtzip, *.xaml, *.html)', extensions: ['gtzip', 'xaml', 'html', 'htm'] },
-        { name: 'All Files', extensions: ['*'] }
-      ]
+      ctx.fillStyle = '#94a3b8'
+      ctx.font = 'bold 11px system-ui'
+      ctx.textAlign = 'center'
+      ctx.fillText(`BOX ${idx + 1}`, rx + rw / 2, ry + rh / 2 + 4)
     })
-    if (!result) return
-    setGtCustomFilePath(result)
-    const base = result.split(/[/|\\]/).pop() ?? 'Custom Title'
-    setName(base)
-  }
+  }, [activeCategoryId, mvTemplate, mvLayers])
 
-  // Discover NDI sources on local network
-  const scanNdiSources = async (): Promise<void> => {
-    setNdiScanning(true)
-    try {
-      if (window.openmix?.discoverNdiSources) {
-        const found = await window.openmix.discoverNdiSources()
-        setNdiSources(found)
-        if (found.length > 0 && !selectedNdiSource) {
-          setSelectedNdiSource(found[0]?.name ?? '')
-          setNdiCustomIp(found[0]?.ip ?? '192.168.1.120')
-          setNdiCustomPort(found[0]?.port ?? 5961)
-        }
-      }
-    } catch (e) {
-      console.warn('[NDI] Scan failed:', e)
-    } finally {
-      setNdiScanning(false)
-    }
-  }
+  // ---------------------------------------------------------------- Filtered Categories
+  const filteredCategories = useMemo(() => {
+    if (!searchQuery.trim()) return SOURCE_CATEGORIES
+    const q = searchQuery.toLowerCase().trim()
+    return SOURCE_CATEGORIES.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q) ||
+        c.group.toLowerCase().includes(q) ||
+        (c.badge && c.badge.toLowerCase().includes(q))
+    )
+  }, [searchQuery])
 
-  useEffect(() => {
-    if (activeCategoryId === 'ndi-desktop' && ndiSubTab === 'ndi') {
-      void scanNdiSources()
-    } else if (activeCategoryId === 'ndi-desktop' && ndiSubTab === 'desktop') {
-      // Ensure desktop sources are listed when the user switches to the
-      // Local Desktop Capture tab. The actual capture still goes through
-      // getUserMedia/getDisplayMedia at acquisition time.
-      void window.openmix?.listDevices?.()
-        .then((listing) => {
-          if (listing?.screens) setScreens(listing.screens)
-        })
-        .catch(() => undefined)
-    }
-  }, [activeCategoryId, ndiSubTab])
+  // ---------------------------------------------------------------- Active Category Metadata
+  const activeMeta = useMemo(() => getCategoryById(activeCategoryId), [activeCategoryId])
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const devices = await navigator.mediaDevices.enumerateDevices()
-        setCameras(
-          devices
-            .filter((d) => d.kind === 'videoinput')
-            .map((d, index) => ({
-              deviceId: d.deviceId,
-              label: d.label || `Camera ${index + 1}`,
-              kind: 'videoinput' as const
-            }))
-        )
-        setMicrophones(
-          devices
-            .filter((d) => d.kind === 'audioinput')
-            .map((d, index) => ({
-              deviceId: d.deviceId,
-              label: d.label || `Microphone ${index + 1}`,
-              kind: 'audioinput' as const
-            }))
-        )
-      } catch {
-        setError('Device enumeration failed.')
-      }
+  // ---------------------------------------------------------------- Form Validation
+  const validation = useMemo(() => {
+    const errors: string[] = []
+    const warnings: string[] = []
 
-      try {
-        const listing = await window.openmix.listDevices()
-        setScreens(listing.screens)
-      } catch {
-        setScreens([])
-      }
-    })()
-  }, [])
-
-  const chooseFile = async (categoryId: string): Promise<void> => {
-    let title = 'Choose File'
-    let filters: Array<{ name: string; extensions: string[] }> = []
-
-    if (categoryId === 'audio-file') {
-      title = 'Choose Audio File'
-      filters = [
-        { name: 'Audio Files', extensions: ['mp3', 'wav', 'aac', 'flac', 'm4a', 'ogg', 'wma'] },
-        { name: 'All Media Files', extensions: ['mp3', 'wav', 'aac', 'flac', 'm4a', 'ogg', 'mp4', 'webm', 'mkv', 'mov'] }
-      ]
-    } else if (categoryId === 'image') {
-      title = 'Choose Image File'
-      filters = [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
-    } else {
-      title = 'Choose Video File'
-      filters = [
-        { name: 'Video Files', extensions: ['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi', 'wmv'] },
-        { name: 'All Media Files', extensions: ['mp4', 'webm', 'mkv', 'mov', 'mp3', 'wav', 'aac', 'flac', 'm4a'] }
-      ]
-    }
-
-    const result = await window.openmix.pickFile({ title, filters })
-    if (!result) return
-    setFilePath(result)
-    const base = result.split(/[/|\\]/).pop() ?? ''
-    if (base) setName(base)
-  }
-
-  const handleCreate = (): void => {
-    if (activeCategoryId === 'recent') {
-      const selectedItem = recentItems.find((i) => i.id === selectedRecentId) ?? recentItems[0]
-      if (selectedItem) {
-        dispatch({ type: 'input/add', kind: selectedItem.kind, name: selectedItem.name, source: selectedItem.source })
-        addRecentInput({ name: selectedItem.name, kind: selectedItem.kind, source: selectedItem.source })
-        onClose()
-      }
-      return
-    }
-
-    const source: InputDefinition['source'] = {}
-    // The merged NDI / Desktop Capture category routes to either an ndi
-    // input (sub-tab "NDI") or a screen input (sub-tab "Local Desktop
-    // Capture"). Compute the effective kind up front and short-circuit before
-    // the per-kind switch below.
-    let effectiveKind: InputDefinition['kind'] =
-      activeCategoryId === 'ndi-desktop'
-        ? ndiSubTab === 'ndi'
-          ? 'ndi'
-          : 'screen'
-        : selectedKind
-    switch (effectiveKind) {
+    switch (activeCategoryId) {
       case 'camera':
-      case 'audio':
-        source.deviceId = deviceId || undefined
+        if (!deviceId) errors.push('No video capture device selected.')
         break
-      case 'screen':
-        // Persist the chosen desktop source (full display or single window)
-        // plus the requested capture method. The producer falls back to
-        // getDisplayMedia if no specific source was selected.
-        source.displaySourceId = selectedDesktopSourceId || undefined
-        source.captureMethod = windowCaptureMethod
-        break
-      case 'file':
+      case 'video':
+      case 'audio-file':
       case 'image':
-        if (!filePath) {
-          setError('Please select a file.')
-          return
-        }
-        source.filePath = filePath
+        if (!filePath) errors.push('Please select a media file.')
         break
-      case 'colour':
-        source.colour = colour
-        source.colourPattern = colourPattern
+      case 'photos':
+        if (!photosFolderPath) errors.push('Please choose a photos directory.')
         break
-      case 'playlist':
-        source.playlistItems = playlistItems
-        source.playlistIndex = 0
-        source.playlistAutoAdvance = playlistAutoAdvance
+      case 'stream':
+        if (!streamUrl.trim()) errors.push('Please enter a valid network stream URL or SRT address.')
         break
       case 'browser':
-        source.url = browserUrl.trim() || 'https://openmix.live'
+        if (!browserUrl.trim()) errors.push('Please enter a website URL.')
         break
-      case 'title':
-        if (activeCategoryId === 'bible') {
-          const verseText = getVerseText(bibleBook, bibleChapter, bibleVerse, bibleTranslation) ??
-            'Thy word is a lamp unto my feet, and a light unto my path. (Psalms 119:105)'
-          const themeBg =
-            bibleTheme === 'sanctuary'
-              ? 'rgba(15, 23, 42, 0.94)'
-              : bibleTheme === 'warm-gold'
-                ? 'rgba(40, 24, 5, 0.94)'
-                : bibleTheme === 'modern-dark'
-                  ? 'rgba(10, 10, 10, 0.96)'
-                  : 'rgba(10, 25, 47, 0.94)'
-          source.scripture = {
-            book: bibleBook,
-            chapter: bibleChapter,
-            verse: bibleVerse,
-            translation: bibleTranslation,
-            reference: `${bibleBook} ${bibleChapter}:${bibleVerse}`,
-            verseText,
-            displayMode: bibleDisplayMode,
-            theme: bibleTheme,
-            autoDetectSpeech: bibleAutoDetect
-          }
-          source.title = {
-            text: verseText,
-            subtext: `${bibleBook} ${bibleChapter}:${bibleVerse} [${bibleTranslation}]`,
-            colour: '#ffffff',
-            background: themeBg,
-            fontSize: bibleDisplayMode === 'full-screen' ? 64 : 48,
-            align: bibleDisplayMode === 'full-screen' ? 'center' : 'left',
-            position: bibleDisplayMode === 'full-screen' ? 'middle' : 'bottom'
-          }
-        } else if (activeCategoryId === 'song') {
-          const slides = songLyricsText
-            .split(/\n---+\n|\n\n\n+/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-          const validSlides = slides.length > 0 ? slides : ['Amazing grace! How sweet the sound']
-          const themeBg =
-            songTheme === 'sanctuary'
-              ? 'rgba(15, 23, 42, 0.94)'
-              : songTheme === 'warm-gold'
-                ? 'rgba(40, 24, 5, 0.94)'
-                : songTheme === 'modern-dark'
-                  ? 'rgba(10, 10, 10, 0.96)'
-                  : 'rgba(10, 25, 47, 0.94)'
-          source.song = {
-            title: songTitle,
-            author: songAuthor,
-            lyrics: validSlides,
-            activeSlideIndex: 0,
-            displayMode: songDisplayMode,
-            theme: songTheme
-          }
-          source.title = {
-            text: validSlides[0] ?? '',
-            subtext: `${songTitle.toUpperCase()}${songAuthor ? ` · ${songAuthor}` : ''}`,
-            colour: '#ffffff',
-            background: themeBg,
-            fontSize: songDisplayMode === 'full-screen' ? 68 : 50,
-            align: 'center',
-            position: songDisplayMode === 'full-screen' ? 'middle' : 'bottom'
+      case 'audio':
+        if (!audioDeviceId) errors.push('No audio input interface selected.')
+        break
+      case 'playlist':
+        if (playlistItems.length === 0) errors.push('Playlist requires at least one media item.')
+        break
+      case 'videodelay':
+        if (!delayInputId && state.inputs.length === 0) {
+          errors.push('Video Delay requires at least one existing video input in the project.')
+        }
+        break
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors,
+      warnings
+    }
+  }, [
+    activeCategoryId,
+    deviceId,
+    filePath,
+    photosFolderPath,
+    streamUrl,
+    browserUrl,
+    audioDeviceId,
+    playlistItems,
+    delayInputId,
+    state.inputs.length
+  ])
+
+  // ---------------------------------------------------------------- Add Input Handler
+  const handleAddInput = useCallback(() => {
+    if (!validation.valid) return
+
+    const source: InputDefinition['source'] = {}
+    let effectiveKind: InputKind = activeMeta.defaultKind
+
+    switch (activeCategoryId) {
+      case 'camera':
+        effectiveKind = 'camera'
+        source.deviceId = deviceId || undefined
+        break
+
+      case 'ndi-desktop':
+        if (ndiSubTab === 'ndi') {
+          effectiveKind = 'ndi'
+          const found = ndiSources.find((s) => s.name === selectedNdiSource)
+          source.ndi = {
+            sourceName: selectedNdiSource || 'NDI Video Feed',
+            ipAddress: found?.ip || ndiCustomIp || '127.0.0.1',
+            port: found?.port || ndiCustomPort || 5961,
+            bandwidth: ndiLowBandwidth ? 'lowest' : ndiAudioOnly ? 'audio-only' : 'highest',
+            lowLatency: !ndiLowBandwidth,
+            colorFormat: 'UYVY',
+            lowBandwidth: ndiLowBandwidth,
+            audioOnly: ndiAudioOnly
           }
         } else {
-          if (gtCustomFilePath) {
-            source.filePath = gtCustomFilePath
-            if (gtCustomFilePath.endsWith('.html') || gtCustomFilePath.endsWith('.htm')) {
-              effectiveKind = 'browser'
-              source.url = toFileUrl(gtCustomFilePath)
-            } else {
-              source.titleTemplateId = 'custom-title'
-            }
-          } else {
-            const gtPreset = findGtPreset(selectedGtPresetId)
-            if (gtPreset) {
-              source.titleTemplateId = gtPreset.id
-              source.gtData = {
-                headline: titleText || gtPreset.headline,
-                description: titleSubtext || gtPreset.description,
-                primaryColor: titleColour || gtPreset.primaryColor,
-                accentColor: gtPreset.accentColor,
-                backgroundColor: titleBackground || gtPreset.backgroundColor,
-                ...(gtPreset.defaultData ?? {})
-              }
-              source.title = {
-                text: titleText || gtPreset.headline,
-                subtext: titleSubtext || gtPreset.description,
-                colour: titleColour || gtPreset.primaryColor,
-                background: titleBackground || gtPreset.backgroundColor,
-                fontSize: 52,
-                align: 'left',
-                position: 'bottom',
-                ticker: gtPreset.category === 'GT Ticker',
-                tickerSpeed: 4
-              }
-            } else {
-              source.title = {
-                text: titleText,
-                subtext: titleSubtext,
-                colour: titleColour,
-                background: titleBackground,
-                fontSize: 52,
-                align: 'left',
-                position: 'bottom',
-                ticker: false,
-                tickerSpeed: 4,
-                roll: false,
-                rollSpeed: 4
-              }
-              source.titleTemplateId = selectedGtPresetId || 'title-2-action-red'
-              source.titleBindings = {
-                text: titleText,
-                subtext: titleSubtext,
-                tag: '',
-                logoFilePath: '',
-                imageFilePath: '',
-                color: titleColour,
-                color2: titleColour,
-                background: titleBackground,
-                fontSize: 52
-              }
-            }
-          }
+          effectiveKind = 'screen'
+          source.displaySourceId = selectedDesktopSourceId || undefined
+          source.captureMethod = windowCaptureMethod
         }
         break
-      case 'countdown':
-        source.countdownSeconds = countdownMinutes * 60
-        break
-      case 'ndi': {
-        const found = ndiSources.find((s) => s.name === selectedNdiSource)
-        source.ndi = {
-          sourceName: selectedNdiSource || 'NDI Video Feed',
-          ipAddress: found?.ip || ndiCustomIp || '127.0.0.1',
-          port: found?.port || ndiCustomPort || 5961,
-          bandwidth: ndiLowBandwidth ? 'lowest' : ndiAudioOnly ? 'audio-only' : 'highest',
-          lowLatency: !ndiLowBandwidth,
-          colorFormat: 'UYVY',
-          // vMix-style options exposed in the picker footer.
-          lowBandwidth: ndiLowBandwidth,
-          audioOnly: ndiAudioOnly,
-          psf: ndiPsf,
-          increaseBufferSize: ndiIncreaseBuffer,
-          feim: ndiFeim
-        }
-        break
-      }
-      case 'multiview': {
-        source.colour = '#000000'
-        source.multiview = {
-          enabled: true,
-          template: mvTemplate,
-          gridRows: mvCustomRows,
-          gridCols: mvCustomCols,
-          gap: mvGap,
-          margin: mvMargin,
-          layers: mvLayers
-        }
-        break
-      }
-      case 'stream': {
+
+      case 'stream':
         effectiveKind = 'stream'
         source.stream = {
           type: streamType,
-          url: streamUrl,
-          srtMode,
+          url: streamUrl.trim(),
+          srtMode: srtMode,
           port: srtPort,
           latency: srtLatency,
           passphrase: srtPassphrase,
           lowLatency: streamLowLatency
         }
         break
-      }
-      case 'videodelay': {
+
+      case 'videodelay':
         effectiveKind = 'videodelay'
         source.videoDelay = {
           durationSeconds: delayDuration,
@@ -1006,8 +584,25 @@ export function VMixAddInputDialog({
           saveSeconds: delaySaveSeconds
         }
         break
-      }
-      case 'virtualset': {
+
+      case 'video':
+      case 'audio-file':
+      case 'image':
+        effectiveKind = activeCategoryId === 'image' ? 'image' : activeCategoryId === 'audio-file' ? 'audio' : 'file'
+        source.filePath = filePath
+        break
+
+      case 'photos':
+        effectiveKind = 'photos'
+        source.photos = {
+          folderPath: photosFolderPath,
+          intervalSeconds: photosInterval,
+          transition: photosTransition,
+          photos: ['Slide_1.png', 'Slide_2.png', 'Slide_3.png']
+        }
+        break
+
+      case 'virtualset':
         effectiveKind = 'virtualset'
         source.virtualSet = {
           presetId: virtualSetPreset,
@@ -1017,8 +612,8 @@ export function VMixAddInputDialog({
           screenInputId: virtualSetScreenInput
         }
         break
-      }
-      case 'call': {
+
+      case 'call':
         effectiveKind = 'call'
         source.call = {
           callPassword,
@@ -1028,2460 +623,2188 @@ export function VMixAddInputDialog({
           bandwidth: callBandwidth
         }
         break
-      }
-      case 'photos': {
-        effectiveKind = 'photos'
-        source.photos = {
-          folderPath: photosFolderPath,
-          intervalSeconds: photosInterval,
-          transition: photosTransition,
-          photos: ['Slide_1.png', 'Slide_2.png', 'Slide_3.png']
+
+      case 'multiview': {
+        effectiveKind = 'multiview'
+        const rects = getMultiViewPreset(mvTemplate)
+        const computedLayers: MultiViewLayerConfig[] = rects.map((rect, idx) => ({
+          id: `layer-${idx + 1}`,
+          index: idx + 1,
+          enabled: true,
+          inputId: state.inputs[idx]?.id ?? null,
+          rect: { ...rect },
+          crop: { top: 0, bottom: 0, left: 0, right: 0 },
+          opacity: 1
+        }))
+        source.colour = '#000000'
+        source.multiview = {
+          enabled: true,
+          template: mvTemplate,
+          gridRows: 2,
+          gridCols: 2,
+          gap: mvGap,
+          margin: mvMargin,
+          layers: computedLayers
         }
         break
       }
+
+      case 'bible': {
+        effectiveKind = 'title'
+        const verseText =
+          getVerseText(bibleBook, bibleChapter, bibleVerse, bibleTranslation) ||
+          'Thy word is a lamp unto my feet, and a light unto my path. (Psalms 119:105)'
+        source.scripture = {
+          book: bibleBook,
+          chapter: bibleChapter,
+          verse: bibleVerse,
+          translation: bibleTranslation,
+          reference: `${bibleBook} ${bibleChapter}:${bibleVerse}`,
+          verseText,
+          displayMode: bibleDisplayMode,
+          theme: bibleTheme
+        }
+        source.title = {
+          text: verseText,
+          subtext: `${bibleBook} ${bibleChapter}:${bibleVerse} [${bibleTranslation}]`,
+          colour: '#ffffff',
+          background:
+            bibleTheme === 'sanctuary'
+              ? 'rgba(15, 23, 42, 0.94)'
+              : bibleTheme === 'warm-gold'
+                ? 'rgba(40, 24, 5, 0.94)'
+                : 'rgba(10, 10, 10, 0.96)',
+          fontSize: bibleDisplayMode === 'full-screen' ? 64 : 48,
+          align: bibleDisplayMode === 'full-screen' ? 'center' : 'left',
+          position: bibleDisplayMode === 'full-screen' ? 'middle' : 'bottom'
+        }
+        break
+      }
+
+      case 'song': {
+        effectiveKind = 'title'
+        const slides = songLyricsText
+          .split(/\n---+\n|\n\n\n+/)
+          .map((s: string) => s.trim())
+          .filter(Boolean)
+        const validSlides = slides.length > 0 ? slides : ['Amazing grace! How sweet the sound']
+        source.song = {
+          title: songTitle,
+          author: songAuthor,
+          lyrics: validSlides,
+          activeSlideIndex: 0,
+          displayMode: songDisplayMode,
+          theme: songTheme
+        }
+        source.title = {
+          text: validSlides[0] ?? '',
+          subtext: `${songTitle.toUpperCase()}${songAuthor ? ` · ${songAuthor}` : ''}`,
+          colour: '#ffffff',
+          background: 'rgba(15, 23, 42, 0.94)',
+          fontSize: songDisplayMode === 'full-screen' ? 68 : 50,
+          align: 'center',
+          position: songDisplayMode === 'full-screen' ? 'middle' : 'bottom'
+        }
+        break
+      }
+
+      case 'playlist':
+        effectiveKind = 'playlist'
+        source.playlistItems = playlistItems
+        source.playlistIndex = 0
+        source.playlistAutoAdvance = playlistAutoAdvance
+        break
+
+      case 'colour':
+        effectiveKind = 'colour'
+        source.colour = colour
+        source.colourPattern = colourPattern === 'gradient' ? 'solid' : colourPattern
+        break
+
+      case 'title': {
+        effectiveKind = 'title'
+        const gtPreset = findGtPreset(selectedGtPresetId)
+        source.titleTemplateId = gtPreset?.id || 'title-2-action-red'
+        source.title = {
+          text: titleText || gtPreset?.headline || 'OPENMIX',
+          subtext: titleSubtext || gtPreset?.description || 'BROADCAST',
+          colour: titleColour || gtPreset?.primaryColor || '#ffffff',
+          background: titleBackground || gtPreset?.backgroundColor || '#1e293b',
+          fontSize: 52,
+          align: 'left',
+          position: 'bottom'
+        }
+        break
+      }
+
+      case 'browser':
+        effectiveKind = 'browser'
+        source.url = browserUrl.trim() || 'https://openmix.live'
+        break
+
+      case 'audio':
+        effectiveKind = 'audio'
+        source.deviceId = audioDeviceId || undefined
+        break
+
+      case 'countdown':
+        effectiveKind = 'countdown'
+        source.countdownSeconds = countdownMinutes * 60 + countdownSeconds
+        break
+
+      case 'recent':
+        // handled directly in recent item list
+        return
     }
 
     const finalName =
-      name.trim() || (activeCategoryId === 'multiview' ? `MultiView — ${mvTemplate.toUpperCase()}` : 'Input')
+      name.trim() ||
+      (activeCategoryId === 'camera'
+        ? devices.find((d) => d.deviceId === deviceId)?.label || 'Camera Input'
+        : activeCategoryId === 'video'
+          ? filePath.split(/[/\\]/).pop() || 'Video Clip'
+          : activeCategoryId === 'multiview'
+            ? `MultiView — ${mvTemplate.toUpperCase()}`
+            : activeMeta.label)
+
     const newInput = createInput(effectiveKind, finalName, source)
     dispatch({ type: 'input/addExisting', input: newInput })
     addRecentInput({ name: finalName, kind: effectiveKind, source })
+
     if (activeCategoryId === 'title' && gtOverlayNumber) {
       dispatch({ type: 'overlay/setInput', channel: gtOverlayNumber, inputId: newInput.id })
     }
-    onClose()
-  }
 
+    onClose()
+  }, [
+    validation.valid,
+    activeMeta,
+    activeCategoryId,
+    deviceId,
+    devices,
+    ndiSubTab,
+    selectedNdiSource,
+    ndiCustomIp,
+    ndiCustomPort,
+    ndiLowBandwidth,
+    ndiAudioOnly,
+    selectedDesktopSourceId,
+    windowCaptureMethod,
+    streamType,
+    streamUrl,
+    srtPort,
+    srtLatency,
+    srtPassphrase,
+    streamLowLatency,
+    delayDuration,
+    delaySpeed,
+    delaySaveSeconds,
+    filePath,
+    photosFolderPath,
+    photosInterval,
+    photosTransition,
+    virtualSetPreset,
+    virtualSetAngle,
+    virtualSetTalentInput,
+    virtualSetScreenInput,
+    callPassword,
+    callGuestName,
+    callReturnVideo,
+    callReturnAudio,
+    callBandwidth,
+    mvTemplate,
+    mvGap,
+    mvMargin,
+    mvLayers,
+    bibleBook,
+    bibleChapter,
+    bibleVerse,
+    bibleTranslation,
+    bibleDisplayMode,
+    bibleTheme,
+    songLyricsText,
+    songTitle,
+    songAuthor,
+    songDisplayMode,
+    songTheme,
+    playlistItems,
+    playlistAutoAdvance,
+    colour,
+    colourPattern,
+    selectedGtPresetId,
+    titleText,
+    titleSubtext,
+    titleColour,
+    titleBackground,
+    gtOverlayNumber,
+    browserUrl,
+    audioDeviceId,
+    countdownMinutes,
+    countdownSeconds,
+    name,
+    dispatch,
+    onClose
+  ])
+
+  // ---------------------------------------------------------------- Save as Preset Handler
+  const handleSavePreset = useCallback(() => {
+    const presetName =
+      name.trim() || `${activeMeta.label} Preset ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    const source: InputDefinition['source'] = {
+      colour,
+      filePath,
+      url: browserUrl,
+      deviceId
+    }
+    const saved = saveInputPreset({
+      name: presetName,
+      categoryId: activeCategoryId,
+      kind: activeMeta.defaultKind,
+      source
+    })
+    setUserPresets(getInputPresets())
+    setToastMessage(`Saved preset "${saved.name}"`)
+    setTimeout(() => setToastMessage(null), 3000)
+  }, [name, activeMeta, colour, filePath, browserUrl, deviceId, activeCategoryId])
+
+  // ---------------------------------------------------------------- Keyboard Shortcuts
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || document.activeElement?.tagName !== 'TEXTAREA')) {
+        if (validation.valid) {
+          e.preventDefault()
+          handleAddInput()
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose, handleAddInput, validation.valid])
+
+  // ================================================================ RENDER
   return (
-    <DraggableModalWindow
-      title="Input Select"
-      storageKey="add_input_dialog"
-      initialWidth={740}
-      initialHeight={580}
-      minWidth={540}
-      minHeight={420}
-      className="vmix-modal-window--add-input"
-      onClose={onClose}
-      footer={
-        <div className="vmix-modal-footer">
-          {/* vMix-style options strip. The NDI tab exposes the receiver
-              flags from the NDI SDK; the desktop tab exposes the capture
-              method picker. Both show the same Number field + OK/Cancel. */}
-          {activeCategoryId === 'ndi-desktop' && (
-            <div className="vmix-ndi-desktop__footer">
-              {ndiSubTab === 'ndi' ? (
-                <div className="vmix-ndi-desktop__options">
-                  <label className="vmix-ndi-desktop__check">
-                    <input
-                      type="checkbox"
-                      checked={ndiLowBandwidth}
-                      onChange={(e) => setNdiLowBandwidth(e.target.checked)}
-                    />
-                    Low Bandwidth Mode
-                  </label>
-                  <label className="vmix-ndi-desktop__check">
-                    <input
-                      type="checkbox"
-                      checked={ndiAudioOnly}
-                      onChange={(e) => setNdiAudioOnly(e.target.checked)}
-                    />
-                    Audio Only
-                  </label>
-                  <label className="vmix-ndi-desktop__check">
-                    <input
-                      type="checkbox"
-                      checked={ndiPsf}
-                      onChange={(e) => setNdiPsf(e.target.checked)}
-                    />
-                    PsF
-                  </label>
-                  <label className="vmix-ndi-desktop__check">
-                    <input
-                      type="checkbox"
-                      checked={ndiIncreaseBuffer}
-                      onChange={(e) => setNdiIncreaseBuffer(e.target.checked)}
-                    />
-                    Increase Buffer Size
-                  </label>
-                  <label className="vmix-ndi-desktop__check">
-                    <input
-                      type="checkbox"
-                      checked={ndiFeim}
-                      onChange={(e) => setNdiFeim(e.target.checked)}
-                    />
-                    FEIM
-                  </label>
-                </div>
-              ) : (
-                <div className="vmix-ndi-desktop__window-method">
-                  <span>Window Capture Method</span>
-                  <select
-                    value={windowCaptureMethod}
-                    onChange={(e) =>
-                      setWindowCaptureMethod(e.target.value as typeof windowCaptureMethod)
-                    }
-                  >
-                    <option value="default">Default (recommended — OS-picks the best method)</option>
-                    <option value="gdi">GDI — works on most systems, except UWP apps and some browsers</option>
-                    <option value="wgc">WindowsGraphicsCapture — Windows 10 1809+, captures UWP/browsers</option>
-                    <option value="dwm">DWM — Windows 7 / older Windows 10, lower CPU/GPU than GDI</option>
-                    <option value="magnifier">Magnification API — slow but works on stubborn UWP windows</option>
-                    <option value="printwindow">PrintWindow — last-resort fallback for legacy apps</option>
-                  </select>
-                </div>
+    <div className="om-modal-backdrop" onClick={onClose}>
+      <div className="om-input-select-window" onClick={(e) => e.stopPropagation()}>
+        {/* ============================================================== HEADER */}
+        <div className="om-input-header">
+          <div className="om-header-brand">
+            <div className="om-brand-logo-mark">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                <rect x="3" y="3" width="7" height="7" rx="2" fill="white" fillOpacity="0.9" />
+                <rect x="3" y="14" width="7" height="7" rx="2" fill="white" fillOpacity="0.9" />
+                <rect x="14" y="14" width="7" height="7" rx="2" fill="white" fillOpacity="0.9" />
+                <path d="M14 6.5L20 10L14 13.5V6.5Z" fill="white" />
+              </svg>
+            </div>
+            <div className="om-header-title-wrap">
+              <span className="om-header-title">Add Input</span>
+              <span className="om-header-subtitle">
+                <span>{activeMeta.label}</span>
+                <span>•</span>
+                <span>{activeMeta.badge || 'Source'}</span>
+              </span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="om-header-search-wrap">
+              <IconSearch size={14} className="om-header-search-icon" />
+              <input
+                type="text"
+                className="om-header-search-input"
+                placeholder="Search categories (e.g. Camera, NDI, Bible)..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="om-header-search-clear"
+                  onClick={() => setSearchQuery('')}
+                  title="Clear search"
+                >
+                  ✕
+                </button>
               )}
             </div>
-          )}
-          <div className="vmix-ndi-desktop__cta">
-            {activeCategoryId === 'ndi-desktop' && (
-              <label className="vmix-ndi-desktop__number">
-                <span>Number</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={9999}
-                  value={inputNumber}
-                  onChange={(e) => setInputNumber(Math.max(1, Number(e.target.value) || 1))}
-                />
-              </label>
-            )}
-            {activeCategoryId === 'title' && (
-              <label className="vmix-ndi-desktop__number" style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 8 }}>
-                <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>Number</span>
-                <select
-                  value={gtOverlayNumber}
-                  onChange={(e) => setGtOverlayNumber(Number(e.target.value))}
-                  style={{
-                    background: '#0f172a',
-                    color: '#f8fafc',
-                    border: '1px solid #334155',
-                    borderRadius: 3,
-                    padding: '3px 8px',
-                    fontSize: 11
-                  }}
-                >
-                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
-                    <option key={num} value={num}>
-                      {num}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <button className="vmix-dialog-btn vmix-dialog-btn--ok" onClick={handleCreate}>
-              OK
-            </button>
-            <button className="vmix-dialog-btn vmix-dialog-btn--cancel" onClick={onClose}>
-              Cancel
+
+            <button
+              type="button"
+              className="om-header-close-btn"
+              onClick={onClose}
+              title="Close (Esc)"
+            >
+              <IconClose size={16} />
             </button>
           </div>
         </div>
-      }
-    >
-      <div className="vmix-add-input-layout">
-          {/* Left Category Sidebar */}
-          <div
-            className="vmix-add-input-sidebar"
-            style={{ width: `${sidebarWidth}px`, flexShrink: 0 }}
-          >
-            {CATEGORIES.map((cat) => {
-              const IconComp = cat.icon
+
+        {/* ============================================================== 3-REGION BODY */}
+        <div className="om-input-body">
+          {/* ------------------------------------------------------------ REGION 1: NAV */}
+          <div className="om-region-nav">
+            {SOURCE_GROUPS.map((group) => {
+              const items = filteredCategories.filter((c) => c.group === group.id)
+              if (items.length === 0) return null
+
               return (
-                <button
-                  key={cat.id}
-                  className={`vmix-add-cat-btn ${activeCategoryId === cat.id ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setActiveCategoryId(cat.id)
-                    setError(null)
-                  }}
-                >
-                  <span className="vmix-add-cat-icon">
-                    <IconComp size={15} />
-                  </span>
-                  <span className="vmix-add-cat-label">{cat.label}</span>
-                </button>
+                <div key={group.id}>
+                  <div className="om-nav-section-title">{group.title}</div>
+                  {items.map((cat) => {
+                    const IconComp = cat.icon
+                    const isActive = activeCategoryId === cat.id
+
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`om-nav-item ${isActive ? 'active' : ''}`}
+                        onClick={() => {
+                          setActiveCategoryId(cat.id)
+                          setName(suggestInputName(state, cat.defaultKind))
+                        }}
+                      >
+                        <IconComp size={16} className="om-nav-icon" />
+                        <span className="om-nav-label">{cat.label}</span>
+                        {cat.badge && <span className="om-nav-badge">{cat.badge}</span>}
+                      </button>
+                    )
+                  })}
+                </div>
               )
             })}
           </div>
 
-          {/* Resizable Divider between Sidebar and Content */}
-          <PanelDivider
-            direction="vertical"
-            title="Drag left or right to resize sidebar (Double-click to reset)"
-            onDelta={(dx) => {
-              setSidebarWidth((prev) => {
-                const next = Math.min(340, Math.max(130, prev + dx))
-                try {
-                  localStorage.setItem('openmix_panel_add_input_sidebar_width', String(Math.round(next)))
-                } catch {}
-                return next
-              })
-            }}
-            onReset={() => {
-              setSidebarWidth(170)
-              try {
-                localStorage.removeItem('openmix_panel_add_input_sidebar_width')
-              } catch {}
-            }}
-          />
+          {/* ------------------------------------------------------------ REGION 2: CONFIG */}
+          <div className="om-region-config">
+            <div className="om-config-header">
+              <div className="om-config-title">
+                {activeMeta.label}
+                <span className="om-nav-badge" style={{ fontSize: 10, padding: '2px 8px' }}>
+                  {activeMeta.badge}
+                </span>
+              </div>
+              <div className="om-config-desc">{activeMeta.description}</div>
+            </div>
 
-          {/* Right Configuration Area */}
-          <div className="vmix-add-input-content">
-            <h3 className="vmix-section-heading">{activeCategory.label} Settings</h3>
+            {/* Input Name field */}
+            <div className="om-form-group">
+              <label className="om-form-label">
+                <span>Input Display Name</span>
+                <span className="om-form-label-hint">Shown on broadcast monitor & switcher strip</span>
+              </label>
+              <input
+                type="text"
+                className="om-form-input"
+                placeholder={suggestInputName(state, activeMeta.defaultKind)}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
 
-            {error && <div className="vmix-alert vmix-alert--error">{error}</div>}
-
-            {activeCategoryId === 'recent' ? (
-              <div className="vmix-recent-inputs-panel">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <span style={{ fontSize: 12, color: '#94a3b8' }}>
-                    {recentItems.length} recent {recentItems.length === 1 ? 'input' : 'inputs'} available
-                  </span>
+            {/* DYNAMIC CATEGORY FORMS */}
+            {activeCategoryId === 'recent' && (
+              <div className="om-form-group">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="om-form-label">Recently Added Inputs</label>
                   {recentItems.length > 0 && (
                     <button
                       type="button"
-                      className="vmix-btn-browse"
-                      style={{ fontSize: 11, padding: '2px 8px' }}
+                      className="om-btn-secondary"
+                      style={{ height: 26, fontSize: 11, padding: '0 8px' }}
                       onClick={() => {
                         clearRecentInputs()
                         setRecentItems([])
                       }}
                     >
-                      <IconClose size={11} style={{ marginRight: 3 }} />
                       Clear History
                     </button>
                   )}
                 </div>
 
                 {recentItems.length === 0 ? (
-                  <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b' }}>
-                    <div style={{ marginBottom: 8 }}>
-                      <IconRecent size={36} color="#64748b" />
-                    </div>
-                    <div style={{ fontSize: 14, fontWeight: 500, color: '#94a3b8' }}>No recent inputs in history</div>
-                    <div style={{ fontSize: 12, marginTop: 4, color: '#64748b' }}>
-                      Inputs you add to your project will automatically appear here for quick 1-click re-use.
-                    </div>
+                  <div
+                    style={{
+                      padding: 32,
+                      textAlign: 'center',
+                      color: '#64748b',
+                      background: '#151f30',
+                      borderRadius: 8,
+                      border: '1px dashed #334155'
+                    }}
+                  >
+                    No recent inputs yet. Inputs added to your switcher will appear here for 1-click reuse.
                   </div>
                 ) : (
-                  <div className="vmix-recent-list" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 380, overflowY: 'auto' }}>
-                    {recentItems.map((item) => {
-                      const isSelected = selectedRecentId === item.id
-                      const timeStr = new Date(item.addedAt).toLocaleDateString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit'
-                      })
-                      let detail = ''
-                      if (item.source.filePath) detail = item.source.filePath
-                      else if (item.source.deviceId) detail = `Device: ${item.source.deviceId.slice(0, 16)}...`
-                      else if (item.source.displaySourceId) detail = `Display: ${item.source.displaySourceId}`
-                      else if (item.source.colour) detail = `Colour: ${item.source.colour}`
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8 }}>
+                    {recentItems.map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          background: '#151f30',
+                          border: '1px solid #334155',
+                          borderRadius: 8,
+                          padding: 10,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between'
+                        }}
+                        onClick={() => {
+                          const input = createInput(item.kind, item.name, item.source)
+                          dispatch({ type: 'input/addExisting', input })
+                          onClose()
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: '#f3f7fc' }}>{item.name}</div>
+                          <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                            {item.kind.toUpperCase()} • {new Date(item.addedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="om-btn-primary"
+                          style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-                      return (
+                {userPresets.length > 0 && (
+                  <div style={{ marginTop: 20 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#f3f7fc', marginBottom: 8 }}>
+                      Saved Configuration Presets
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8 }}>
+                      {userPresets.map((preset) => (
                         <div
-                          key={item.id}
-                          className={`vmix-recent-item ${isSelected ? 'is-selected' : ''}`}
+                          key={preset.id}
                           style={{
+                            background: '#151f30',
+                            border: '1px solid #334155',
+                            borderRadius: 8,
+                            padding: 10,
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'space-between',
-                            padding: '8px 12px',
-                            background: isSelected ? '#1e3a5f' : '#1e2430',
-                            border: `1px solid ${isSelected ? '#38bdf8' : '#334155'}`,
-                            borderRadius: 4,
-                            cursor: 'pointer'
-                          }}
-                          onClick={() => setSelectedRecentId(item.id)}
-                          onDoubleClick={() => {
-                            dispatch({ type: 'input/add', kind: item.kind, name: item.name, source: item.source })
-                            addRecentInput({ name: item.name, kind: item.kind, source: item.source })
-                            onClose()
+                            justifyContent: 'space-between'
                           }}
                         >
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1, marginRight: 10 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <span style={{ fontWeight: 600, color: '#f8fafc', fontSize: 13 }}>{item.name}</span>
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  textTransform: 'uppercase',
-                                  padding: '1px 6px',
-                                  borderRadius: 3,
-                                  background: '#0f172a',
-                                  color: '#38bdf8',
-                                  fontWeight: 700
-                                }}
-                              >
-                                {item.kind}
-                              </span>
+                          <div>
+                            <div style={{ fontSize: 12, fontWeight: 600, color: '#f3f7fc' }}>{preset.name}</div>
+                            <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                              {preset.kind.toUpperCase()} • Preset
                             </div>
-                            {detail && (
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  color: '#94a3b8',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap'
-                                }}
-                              >
-                                {detail}
-                              </div>
-                            )}
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            <span style={{ fontSize: 11, color: '#64748b' }}>{timeStr}</span>
+                          <div style={{ display: 'flex', gap: 6 }}>
                             <button
                               type="button"
-                              className="vmix-dialog-btn vmix-dialog-btn--ok"
-                              style={{ padding: '3px 10px', fontSize: 11 }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                dispatch({ type: 'input/add', kind: item.kind, name: item.name, source: item.source })
-                                addRecentInput({ name: item.name, kind: item.kind, source: item.source })
+                              className="om-btn-primary"
+                              style={{ height: 26, fontSize: 11, padding: '0 10px' }}
+                              onClick={() => {
+                                const input = createInput(preset.kind, preset.name, preset.source)
+                                dispatch({ type: 'input/addExisting', input })
                                 onClose()
                               }}
                             >
-                              Add
+                              Load
+                            </button>
+                            <button
+                              type="button"
+                              className="om-btn-secondary"
+                              style={{ height: 26, fontSize: 11, padding: '0 8px', color: '#ef4444' }}
+                              onClick={() => {
+                                deleteInputPreset(preset.id)
+                                setUserPresets(getInputPresets())
+                              }}
+                              title="Delete Preset"
+                            >
+                              ✕
                             </button>
                           </div>
                         </div>
-                      )
-                    })}
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
-            ) : (
+            )}
+
+            {activeCategoryId === 'camera' && (
               <>
-                <div className="vmix-form-group">
-                  <label>Input Name</label>
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Input name..."
-                  />
+                <div className="om-form-group">
+                  <label className="om-form-label">
+                    <span>Camera / Capture Device</span>
+                    <span className="om-form-label-hint">DirectShow / MediaFoundation</span>
+                  </label>
+                  <select
+                    className="om-form-select"
+                    value={deviceId}
+                    onChange={(e) => setDeviceId(e.target.value)}
+                  >
+                    {devices
+                      .filter((d) => d.kind === 'videoinput')
+                      .map((d) => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.label || `Camera (${d.deviceId.slice(0, 8)})`}
+                        </option>
+                      ))}
+                    {devices.filter((d) => d.kind === 'videoinput').length === 0 && (
+                      <option value="">No cameras detected</option>
+                    )}
+                  </select>
                 </div>
 
-            {selectedKind === 'camera' && (
-              <>
-                <div className="vmix-form-group">
-                  <label>Camera Device</label>
-                  <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
-                    <option value="">Default Camera</option>
-                    {cameras.map((cam) => (
-                      <option key={cam.deviceId} value={cam.deviceId}>
-                        {cam.label}
-                      </option>
-                    ))}
-                  </select>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Resolution</label>
+                    <select
+                      className="om-form-select"
+                      value={cameraResolution}
+                      onChange={(e) => setCameraResolution(e.target.value)}
+                    >
+                      <option value="1920x1080">1920 × 1080 (Full HD 1080p)</option>
+                      <option value="1280x720">1280 × 720 (HD 720p)</option>
+                      <option value="3840x2160">3840 × 2160 (Ultra HD 4K)</option>
+                      <option value="854x480">854 × 480 (SD 480p)</option>
+                    </select>
+                  </div>
+
+                  <div className="om-form-group">
+                    <label className="om-form-label">Frame Rate</label>
+                    <select
+                      className="om-form-select"
+                      value={cameraFrameRate}
+                      onChange={(e) => setCameraFrameRate(e.target.value)}
+                    >
+                      <option value="60p">60.00 fps (Smooth Broadcast)</option>
+                      <option value="59.94p">59.94 fps (NTSC Broadcast)</option>
+                      <option value="50p">50.00 fps (PAL Broadcast)</option>
+                      <option value="30p">30.00 fps (Web Streaming)</option>
+                      <option value="25p">25.00 fps (Cinema / PAL)</option>
+                    </select>
+                  </div>
                 </div>
-                <div className="vmix-form-group">
-                  <label>Resolution</label>
-                  <select defaultValue="1920x1080">
-                    <option value="1920x1080">1920x1080 (16:9)</option>
-                    <option value="1280x720">1280x720 (16:9)</option>
-                    <option value="3840x2160">3840x2160 (4K)</option>
-                  </select>
+
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Video Format</label>
+                    <select
+                      className="om-form-select"
+                      value={cameraFormat}
+                      onChange={(e) => setCameraFormat(e.target.value)}
+                    >
+                      <option value="Default">Default (Auto-Negotiate)</option>
+                      <option value="NV12">NV12 (Hardware YUV)</option>
+                      <option value="YUY2">YUY2 (Uncompressed)</option>
+                      <option value="MJPEG">MJPEG (Compressed USB)</option>
+                    </select>
+                  </div>
+
+                  <div className="om-form-group">
+                    <label className="om-form-label">Associated Audio Device</label>
+                    <select
+                      className="om-form-select"
+                      value={cameraAudioDevice}
+                      onChange={(e) => setCameraAudioDevice(e.target.value)}
+                    >
+                      <option value="">None / Camera Microphone</option>
+                      {devices
+                        .filter((d) => d.kind === 'audioinput')
+                        .map((d) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || `Audio (${d.deviceId.slice(0, 8)})`}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                 </div>
               </>
             )}
 
             {activeCategoryId === 'ndi-desktop' && (
-              <div className="vmix-ndi-desktop">
-                {/* Sub-tab strip mirrors vMix's Input Select dialog: a single
-                    category exposes NDI and Local Desktop Capture side-by-side
-                    so the operator doesn't have to bounce between two separate
-                    pickers. */}
-                <div className="vmix-ndi-desktop__tabs" role="tablist">
+              <>
+                <div className="om-pill-tabs">
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={ndiSubTab === 'ndi'}
-                    className={`vmix-ndi-desktop__tab ${ndiSubTab === 'ndi' ? 'is-active' : ''}`}
-                    onClick={() => setNdiSubTab('ndi')}
-                  >
-                    NDI
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={ndiSubTab === 'desktop'}
-                    className={`vmix-ndi-desktop__tab ${ndiSubTab === 'desktop' ? 'is-active' : ''}`}
+                    className={`om-pill-tab ${ndiSubTab === 'desktop' ? 'active' : ''}`}
                     onClick={() => setNdiSubTab('desktop')}
                   >
-                    Local Desktop Capture
+                    Entire Display
                   </button>
-                </div>
-
-                {ndiSubTab === 'ndi' ? (
-                  <div className="vmix-ndi-desktop__pane">
-                    <div className="vmix-ndi-desktop__brand">
-                      <span className="vmix-ndi-desktop__brand-mark">NDI</span>
-                      <span className="vmix-ndi-desktop__brand-spin" />
-                      <a
-                        className="vmix-ndi-desktop__brand-link"
-                        href="https://ndi.video/for-developers/"
-                        target="_blank"
-                        rel="noreferrer noopener"
-                      >
-                        https://ndi.video
-                      </a>
-                    </div>
-
-                    {ndiSources.length === 0 ? (
-                      <div className="vmix-ndi-desktop__empty">
-                        {ndiScanning
-                          ? 'Broadcasting mDNS query across subnet for NDI® senders...'
-                          : 'No NDI senders discovered on the network yet. Click Refresh to scan again.'}
-                      </div>
-                    ) : (
-                      <div className="vmix-ndi-desktop__groups">
-                        {Object.entries(
-                          ndiSources.reduce<Record<string, typeof ndiSources>>((acc, src) => {
-                            // vMix groups by the sender machine, which is encoded
-                            // as the segment before `(` in the NDI source name
-                            // (e.g. "BIRDDOG-P200 (CAM-1)"). Falls back to the
-                            // discovery IP when the name is bare.
-                            const match = src.name.match(/^([^(]+?)\s*\(/)
-                            const host = (match?.[1] ?? src.ip ?? 'Unknown Host').trim()
-                            acc[host] = acc[host] ?? []
-                            acc[host].push(src)
-                            return acc
-                          }, {})
-                        ).map(([host, group]) => (
-                          <div key={host} className="vmix-ndi-desktop__group">
-                            <div className="vmix-ndi-desktop__group-label">{host}</div>
-                            <div className="vmix-ndi-desktop__grid">
-                              {group.map((src) => {
-                                const active = selectedNdiSource === src.name
-                                // Strip the host prefix so each card shows just
-                                // the source label (e.g. "CAM-1"), not the
-                                // redundant "BIRDDOG-P200 (CAM-1)".
-                                const shortName = src.name.replace(/^[^()]+?\s*\(/, '').replace(/\)\s*$/, '').trim() || src.name
-                                return (
-                                  <button
-                                    type="button"
-                                    key={src.name}
-                                    className={`vmix-ndi-source ${active ? 'is-active' : ''}`}
-                                    onClick={() => {
-                                      setSelectedNdiSource(src.name)
-                                      setNdiCustomIp(src.ip)
-                                      setNdiCustomPort(src.port ?? 5961)
-                                    }}
-                                  >
-                                    <div className="vmix-ndi-source__thumb">
-                                      <span className="vmix-ndi-source__thumb-label">NDI</span>
-                                    </div>
-                                    <div className="vmix-ndi-source__name">{shortName}</div>
-                                  </button>
-                                )
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="vmix-ndi-desktop__actions">
-                      <button
-                        type="button"
-                        className="vmix-preset-btn"
-                        onClick={() => void scanNdiSources()}
-                        disabled={ndiScanning}
-                      >
-                        {ndiScanning ? 'Scanning…' : 'Refresh Sources'}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="vmix-ndi-desktop__pane">
-                    {screens.length === 0 ? (
-                      <div className="vmix-ndi-desktop__empty">
-                        No displays or windows were reported by the OS. Make sure the
-                        renderer has screen-capture permission and that the OpenMix
-                        window isn't blocked by a privacy guard.
-                      </div>
-                    ) : (
-                      <div className="vmix-ndi-desktop__grid">
-                        {screens.map((s) => {
-                          const active = selectedDesktopSourceId === s.id
-                          return (
-                            <button
-                              type="button"
-                              key={s.id}
-                              className={`vmix-ndi-source ${active ? 'is-active' : ''}`}
-                              onClick={() => setSelectedDesktopSourceId(s.id)}
-                              title={`${s.name} • ${s.id}`}
-                            >
-                              <div className="vmix-ndi-source__thumb">
-                                {s.thumbnailDataUrl ? (
-                                  <img
-                                    src={s.thumbnailDataUrl}
-                                    alt={s.name}
-                                    draggable={false}
-                                  />
-                                ) : (
-                                  <span className="vmix-ndi-source__thumb-label">
-                                    {s.kind === 'screen' ? 'Display' : 'App'}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="vmix-ndi-source__name">{s.name}</div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {(selectedKind === 'file' || selectedKind === 'image') && (
-              <div className="vmix-form-group">
-                <label>File Path or URL</label>
-                <div className="vmix-file-row">
-                  <input
-                    type="text"
-                    value={filePath}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      setFilePath(val)
-                      const base = val.split(/[/|\\]/).pop() ?? ''
-                      if (base && !name) setName(base)
-                    }}
-                    placeholder="Enter, paste file path, or click Browse..."
-                  />
                   <button
                     type="button"
-                    className="vmix-btn-browse"
-                    onClick={() => void chooseFile(activeCategoryId)}
+                    className={`om-pill-tab ${ndiSubTab === 'window' ? 'active' : ''}`}
+                    onClick={() => setNdiSubTab('window')}
                   >
-                    <IconFolder size={12} style={{ marginRight: 4 }} />
-                    Browse...
+                    Application Window
+                  </button>
+                  <button
+                    type="button"
+                    className={`om-pill-tab ${ndiSubTab === 'ndi' ? 'active' : ''}`}
+                    onClick={() => setNdiSubTab('ndi')}
+                  >
+                    NDI® Network Feed
                   </button>
                 </div>
-              </div>
+
+                {ndiSubTab === 'desktop' && (
+                  <div className="om-form-group">
+                    <label className="om-form-label">Select Monitor</label>
+                    <select
+                      className="om-form-select"
+                      value={selectedDesktopSourceId}
+                      onChange={(e) => setSelectedDesktopSourceId(e.target.value)}
+                    >
+                      {displays
+                        .filter((d) => d.kind === 'screen')
+                        .map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      {displays.filter((d) => d.kind === 'screen').length === 0 && (
+                        <option value="">Primary Display</option>
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {ndiSubTab === 'window' && (
+                  <>
+                    <div className="om-form-group">
+                      <label className="om-form-label">Select Application Window</label>
+                      <select
+                        className="om-form-select"
+                        value={selectedDesktopSourceId}
+                        onChange={(e) => setSelectedDesktopSourceId(e.target.value)}
+                      >
+                        {displays
+                          .filter((d) => d.kind === 'window')
+                          .map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        {displays.filter((d) => d.kind === 'window').length === 0 && (
+                          <option value="">No open windows detected</option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="om-form-group">
+                      <label className="om-form-label">Capture Method</label>
+                      <select
+                        className="om-form-select"
+                        value={windowCaptureMethod}
+                        onChange={(e) => setWindowCaptureMethod(e.target.value as any)}
+                      >
+                        <option value="wgc">WindowsGraphicsCapture (Modern Win 10/11 GPU)</option>
+                        <option value="gdi">GDI (Standard GDI Compatibility)</option>
+                        <option value="dwm">Desktop Window Manager (DWM)</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                {ndiSubTab === 'ndi' && (
+                  <>
+                    <div className="om-form-group">
+                      <label className="om-form-label">Discovered NDI® Sources (LAN)</label>
+                      <select
+                        className="om-form-select"
+                        value={selectedNdiSource}
+                        onChange={(e) => setSelectedNdiSource(e.target.value)}
+                      >
+                        {ndiSources.map((s) => (
+                          <option key={s.name} value={s.name}>
+                            {s.name} {s.ip ? `(${s.ip})` : ''}
+                          </option>
+                        ))}
+                        {ndiSources.length === 0 && <option value="">No NDI sources broadcasting on LAN</option>}
+                      </select>
+                    </div>
+
+                    <div className="om-form-row">
+                      <div className="om-form-group">
+                        <label className="om-form-label">Custom IP Address</label>
+                        <input
+                          type="text"
+                          className="om-form-input"
+                          placeholder="192.168.1.100"
+                          value={ndiCustomIp}
+                          onChange={(e) => setNdiCustomIp(e.target.value)}
+                        />
+                      </div>
+                      <div className="om-form-group">
+                        <label className="om-form-label">Port</label>
+                        <input
+                          type="number"
+                          className="om-form-input"
+                          value={ndiCustomPort}
+                          onChange={(e) => setNdiCustomPort(Number(e.target.value))}
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 16 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={ndiLowBandwidth}
+                          onChange={(e) => setNdiLowBandwidth(e.target.checked)}
+                        />
+                        Low Bandwidth Mode (Proxy)
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={ndiAudioOnly}
+                          onChange={(e) => setNdiAudioOnly(e.target.checked)}
+                        />
+                        Audio Only
+                      </label>
+                    </div>
+                  </>
+                )}
+              </>
             )}
 
-            {selectedKind === 'colour' && (
+            {activeCategoryId === 'stream' && (
               <>
-                <div className="vmix-form-group">
-                  <label>Pattern Type</label>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Protocol</label>
+                    <select
+                      className="om-form-select"
+                      value={streamType === 'srt' ? `srt-${srtMode}` : streamType}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        if (val === 'srt-caller') {
+                          setStreamType('srt')
+                          setSrtMode('caller')
+                        } else if (val === 'srt-listener') {
+                          setStreamType('srt')
+                          setSrtMode('listener')
+                        } else if (val === 'srt-rendezvous') {
+                          setStreamType('srt')
+                          setSrtMode('rendezvous')
+                        } else {
+                          setStreamType(val as 'rtmp' | 'rtsp' | 'udp' | 'tcp')
+                        }
+                      }}
+                    >
+                      <option value="srt-caller">SRT (Caller / Low Latency)</option>
+                      <option value="srt-listener">SRT (Listener Server)</option>
+                      <option value="srt-rendezvous">SRT (Rendezvous)</option>
+                      <option value="rtmp">RTMP (Live Feed)</option>
+                      <option value="rtsp">RTSP (IP Camera / Security)</option>
+                      <option value="udp">UDP (MPEG-TS)</option>
+                      <option value="tcp">TCP (MPEG-TS)</option>
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Latency Buffer (ms)</label>
+                    <input
+                      type="number"
+                      className="om-form-input"
+                      value={srtLatency}
+                      onChange={(e) => setSrtLatency(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                <div className="om-form-group">
+                  <label className="om-form-label">Stream URL / Host</label>
+                  <input
+                    type="text"
+                    className="om-form-input"
+                    placeholder="srt://192.168.1.50:9000 or rtmp://live.stream/live"
+                    value={streamUrl}
+                    onChange={(e) => setStreamUrl(e.target.value)}
+                  />
+                </div>
+
+                {streamType === 'srt' && (
+                  <div className="om-form-row">
+                    <div className="om-form-group">
+                      <label className="om-form-label">Passphrase (Encryption)</label>
+                      <input
+                        type="password"
+                        className="om-form-input"
+                        placeholder="AES-128/256 passphrase"
+                        value={srtPassphrase}
+                        onChange={(e) => setSrtPassphrase(e.target.value)}
+                      />
+                    </div>
+                    <div className="om-form-group">
+                      <label className="om-form-label">Port</label>
+                      <input
+                        type="number"
+                        className="om-form-input"
+                        value={srtPort}
+                        onChange={(e) => setSrtPort(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', marginTop: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={streamLowLatency}
+                    onChange={(e) => setStreamLowLatency(e.target.checked)}
+                  />
+                  <span>Low Latency / Zero-Delay Mode</span>
+                </label>
+              </>
+            )}
+
+            {activeCategoryId === 'videodelay' && (
+              <>
+                <div className="om-form-group">
+                  <label className="om-form-label">Source Input to Delay</label>
                   <select
-                    value={colourPattern}
-                    onChange={(e) => setColourPattern(e.target.value as 'solid' | 'bars' | 'grid')}
+                    className="om-form-select"
+                    value={delayInputId}
+                    onChange={(e) => setDelayInputId(e.target.value)}
                   >
-                    <option value="solid">Solid Background Colour</option>
-                    <option value="bars">SMPTE 75% Broadcast Color Bars</option>
-                    <option value="grid">1080p Alignment Crosshatch Grid</option>
+                    <option value="">Select Video Input</option>
+                    {state.inputs.map((inp) => (
+                      <option key={inp.id} value={inp.id}>
+                        {inp.name} ({inp.kind})
+                      </option>
+                    ))}
                   </select>
                 </div>
-                {colourPattern === 'solid' && (
-                  <div className="vmix-form-group">
-                    <label>Select Colour</label>
-                    <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">
+                      <span>Delay Buffer (Seconds)</span>
+                      <span className="om-form-label-hint">{delayDuration}s</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={1}
+                      max={60}
+                      step={1}
+                      value={delayDuration}
+                      onChange={(e) => setDelayDuration(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Playback Speed</label>
+                    <select
+                      className="om-form-select"
+                      value={delaySpeed}
+                      onChange={(e) => setDelaySpeed(Number(e.target.value))}
+                    >
+                      <option value={1.0}>1.0× (Real-time)</option>
+                      <option value={0.75}>0.75× (Slow Motion)</option>
+                      <option value={0.5}>0.5× (Half Speed)</option>
+                      <option value={0.25}>0.25× (Quarter Speed)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="om-form-group">
+                  <label className="om-form-label">
+                    <span>Replay Clip Save Length</span>
+                    <span className="om-form-label-hint">{delaySaveSeconds}s</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={5}
+                    max={60}
+                    step={1}
+                    value={delaySaveSeconds}
+                    onChange={(e) => setDelaySaveSeconds(Number(e.target.value))}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    background: '#151f30',
+                    border: '1px solid #202d40',
+                    borderRadius: 8,
+                    padding: 12,
+                    fontSize: 12,
+                    color: '#94a3b8'
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: '#f3f7fc', marginBottom: 4 }}>Memory Allocation Estimate:</div>
+                  <div>
+                    Estimated buffer RAM:{' '}
+                    <span style={{ color: '#06b6f0', fontWeight: 600 }}>
+                      {((1920 * 1080 * 4 * 60 * delayDuration) / (1024 * 1024)).toFixed(0)} MB
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {(activeCategoryId === 'video' || activeCategoryId === 'audio-file' || activeCategoryId === 'image') && (
+              <>
+                <div className="om-form-group">
+                  <label className="om-form-label">File Path</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      type="text"
+                      className="om-form-input"
+                      style={{ flex: 1 }}
+                      placeholder="C:\Media\file.mp4"
+                      value={filePath}
+                      onChange={(e) => setFilePath(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="om-file-picker-btn"
+                      onClick={async () => {
+                        if (typeof window !== 'undefined' && window.openmix?.pickFile) {
+                          const ext =
+                            activeCategoryId === 'image'
+                              ? ['png', 'jpg', 'jpeg', 'webp', 'svg', 'bmp']
+                              : activeCategoryId === 'audio-file'
+                                ? ['mp3', 'wav', 'aac', 'flac', 'm4a', 'ogg']
+                                : ['mp4', 'mkv', 'mov', 'ts', 'avi', 'webm']
+                          const res = await window.openmix.pickFile({
+                            title: `Select ${activeMeta.label}`,
+                            filters: [{ name: activeMeta.label, extensions: ext }]
+                          })
+                          if (res) {
+                            setFilePath(res)
+                            const stem = res.split(/[/\\]/).pop() || ''
+                            if (!name) setName(stem)
+                          }
+                        }
+                      }}
+                    >
+                      <IconFolder size={16} /> Browse...
+                    </button>
+                  </div>
+                </div>
+
+                {activeCategoryId === 'video' && (
+                  <div style={{ display: 'flex', gap: 18, marginTop: 6 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
                       <input
-                        type="color"
-                        value={colour}
-                        onChange={(e) => setColour(e.target.value)}
-                        style={{ width: 60, height: 36, padding: 0, cursor: 'pointer' }}
+                        type="checkbox"
+                        checked={fileLoop}
+                        onChange={(e) => setFileLoop(e.target.checked)}
                       />
-                      <span>{colour}</span>
+                      Loop Video Playback
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={fileAudioMute}
+                        onChange={(e) => setFileAudioMute(e.target.checked)}
+                      />
+                      Mute Embedded Audio
+                    </label>
+                  </div>
+                )}
+
+                {activeCategoryId === 'audio-file' && (
+                  <div className="om-form-row">
+                    <div className="om-form-group">
+                      <label className="om-form-label">
+                        <span>Audio Volume</span>
+                        <span className="om-form-label-hint">{fileAudioVolume}%</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={fileAudioVolume}
+                        onChange={(e) => setFileAudioVolume(Number(e.target.value))}
+                      />
                     </div>
+                    <div className="om-form-group">
+                      <label className="om-form-label">Audio Bus</label>
+                      <select
+                        className="om-form-select"
+                        value={fileAudioBus}
+                        onChange={(e) => setFileAudioBus(e.target.value as any)}
+                      >
+                        <option value="M">Master Bus (PGM)</option>
+                        <option value="A">Auxiliary Bus A</option>
+                        <option value="B">Auxiliary Bus B</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {activeCategoryId === 'image' && (
+                  <div className="om-form-group">
+                    <label className="om-form-label">Sizing & Aspect Ratio Mode</label>
+                    <select
+                      className="om-form-select"
+                      value={imageSizingMode}
+                      onChange={(e) => setImageSizingMode(e.target.value as any)}
+                    >
+                      <option value="contain">Fit / Contain (Preserve Aspect Ratio)</option>
+                      <option value="cover">Fill / Cover (Crop Edges)</option>
+                      <option value="fill">Stretch to Fill 16:9 Frame</option>
+                      <option value="none">Center (1:1 Native Resolution)</option>
+                    </select>
                   </div>
                 )}
               </>
             )}
 
-            {selectedKind === 'playlist' && (
+            {activeCategoryId === 'photos' && (
               <>
-                <div className="vmix-form-group">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <label style={{ margin: 0 }}>Media Queue ({playlistItems.length} items)</label>
+                <div className="om-form-group">
+                  <label className="om-form-label">Photos Directory</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      type="text"
+                      className="om-form-input"
+                      style={{ flex: 1 }}
+                      placeholder="C:\Pictures\Slideshow"
+                      value={photosFolderPath}
+                      onChange={(e) => setPhotosFolderPath(e.target.value)}
+                    />
                     <button
                       type="button"
-                      className="vmix-btn-browse"
-                      onClick={() => void (async () => {
-                        const result = await window.openmix.pickFile({
-                          title: 'Add File to Playlist',
-                          filters: [
-                            { name: 'All Media Files', extensions: ['mp4', 'webm', 'mkv', 'mov', 'mp3', 'wav', 'aac', 'flac', 'png', 'jpg'] },
-                            { name: 'Video Files', extensions: ['mp4', 'webm', 'mkv', 'mov'] },
-                            { name: 'Audio Files', extensions: ['mp3', 'wav', 'aac', 'flac'] }
-                          ]
-                        })
-                        if (!result) return
-                        const base = result.split(/[/|\\]/).pop() ?? 'Track'
-                        const newItem = { id: Math.random().toString(36).slice(2, 9), name: base, filePath: result }
-                        setPlaylistItems((prev) => [...prev, newItem])
-                        if (!name || name === 'List' || name.startsWith('Playlist')) {
-                          setName(`Playlist (${playlistItems.length + 1} items)`)
+                      className="om-file-picker-btn"
+                      onClick={async () => {
+                        if (typeof window !== 'undefined' && window.openmix?.pickDirectory) {
+                          const dir = await window.openmix.pickDirectory({
+                            title: 'Select Photos Directory',
+                            defaultPath: photosFolderPath || ''
+                          })
+                          if (dir) {
+                            setPhotosFolderPath(dir)
+                            if (!name) setName('Photo SlideShow')
+                          }
                         }
-                      })()}
+                      }}
                     >
-                      <IconFolder size={12} style={{ marginRight: 4 }} />
-                      Add Media File...
+                      <IconFolder size={16} /> Choose Folder...
                     </button>
                   </div>
-
-                  {playlistItems.length === 0 ? (
-                    <div style={{ padding: '24px 12px', textAlign: 'center', background: '#141820', border: '1px dashed #334155', borderRadius: 4, color: '#64748b', fontSize: 12 }}>
-                      No items in playlist. Click &quot;Add Media File...&quot; to queue videos or audio clips.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 180, overflowY: 'auto', background: '#141820', padding: 6, borderRadius: 4, border: '1px solid #334155' }}>
-                      {playlistItems.map((item, idx) => (
-                        <div key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 8px', background: '#1e2430', borderRadius: 3, fontSize: 11 }}>
-                          <span style={{ color: '#f1f5f9', fontWeight: 600 }}>{idx + 1}. {item.name}</span>
-                          <button
-                            type="button"
-                            onClick={() => setPlaylistItems((prev) => prev.filter((_, i) => i !== idx))}
-                            style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: 10 }}
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
-                <div className="vmix-form-group" style={{ marginTop: 8 }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">
+                      <span>Duration per Slide</span>
+                      <span className="om-form-label-hint">{photosInterval}s</span>
+                    </label>
                     <input
-                      type="checkbox"
-                      checked={playlistAutoAdvance}
-                      onChange={(e) => setPlaylistAutoAdvance(e.target.checked)}
+                      type="range"
+                      min={1}
+                      max={30}
+                      value={photosInterval}
+                      onChange={(e) => setPhotosInterval(Number(e.target.value))}
                     />
-                    <span>Auto-advance to next track when playback finishes</span>
-                  </label>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Slide Transition</label>
+                    <select
+                      className="om-form-select"
+                      value={photosTransition}
+                      onChange={(e) => setPhotosTransition(e.target.value as any)}
+                    >
+                      <option value="fade">Fade (Dissolve)</option>
+                      <option value="cut">Cut (Instant)</option>
+                      <option value="slide">Slide Left</option>
+                      <option value="zoom">Zoom Crossfade</option>
+                    </select>
+                  </div>
                 </div>
               </>
             )}
 
-            {selectedKind === 'browser' && (
+            {activeCategoryId === 'virtualset' && (
               <>
-                <div className="vmix-form-group">
-                  <label>Webpage URL</label>
-                  <input
-                    type="url"
-                    value={browserUrl}
-                    onChange={(e) => setBrowserUrl(e.target.value)}
-                    placeholder="https://example.com"
-                  />
-                </div>
-                <div className="vmix-form-group">
-                  <label>Quick Presets</label>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {[
-                      { name: 'OpenMix Live', url: 'https://openmix.live' },
-                      { name: 'Studio Clock', url: 'https://clock.zone' },
-                      { name: 'Live Graphics', url: 'https://ticker.tv' }
-                    ].map((p) => (
-                      <button
-                        key={p.name}
-                        type="button"
-                        className="vmix-preset-btn"
-                        style={{ padding: '3px 8px', fontSize: 10 }}
-                        onClick={() => {
-                          setBrowserUrl(p.url)
-                          if (!name || name === 'Web') setName(`Web - ${p.name}`)
-                        }}
-                      >
-                        {p.name}
-                      </button>
-                    ))}
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">2D Studio Environment Preset</label>
+                    <select
+                      className="om-form-select"
+                      value={virtualSetPreset}
+                      onChange={(e) => setVirtualSetPreset(e.target.value)}
+                    >
+                      <option value="modern-studio">Modern Broadcast Studio</option>
+                      <option value="news-desk">Late Night News Desk</option>
+                      <option value="interview-warm">Warm Interview Lounge</option>
+                      <option value="tech-cyberspace">Tech & Gaming Set</option>
+                    </select>
                   </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Camera Angle</label>
+                    <select
+                      className="om-form-select"
+                      value={virtualSetAngle}
+                      onChange={(e) => setVirtualSetAngle(e.target.value as 'A' | 'B' | 'C' | 'D')}
+                    >
+                      <option value="A">Angle A (Wide Set Master)</option>
+                      <option value="B">Angle B (Medium Waist-up)</option>
+                      <option value="C">Angle C (Close-up Solo)</option>
+                      <option value="D">Angle D (Side Profile)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Talent Camera (Chroma Key)</label>
+                    <select
+                      className="om-form-select"
+                      value={virtualSetTalentInput}
+                      onChange={(e) => setVirtualSetTalentInput(e.target.value)}
+                    >
+                      <option value="">Select Talent Input</option>
+                      {state.inputs.map((inp) => (
+                        <option key={inp.id} value={inp.id}>
+                          {inp.name} ({inp.kind})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">In-Studio Screen Feed</label>
+                    <select
+                      className="om-form-select"
+                      value={virtualSetScreenInput}
+                      onChange={(e) => setVirtualSetScreenInput(e.target.value)}
+                    >
+                      <option value="">Select Screen Input</option>
+                      {state.inputs.map((inp) => (
+                        <option key={inp.id} value={inp.id}>
+                          {inp.name} ({inp.kind})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeCategoryId === 'call' && (
+              <>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Guest Display Name</label>
+                    <input
+                      type="text"
+                      className="om-form-input"
+                      value={callGuestName}
+                      onChange={(e) => setCallGuestName(e.target.value)}
+                    />
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Call Password / Room PIN</label>
+                    <input
+                      type="text"
+                      className="om-form-input"
+                      value={callPassword}
+                      onChange={(e) => setCallPassword(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Return Video Feed (to Guest)</label>
+                    <select
+                      className="om-form-select"
+                      value={callReturnVideo}
+                      onChange={(e) => setCallReturnVideo(e.target.value as any)}
+                    >
+                      <option value="pgm">Program Output (On Air)</option>
+                      <option value="pvw">Preview Monitor (PVW)</option>
+                      <option value="clean">Clean Feed (No Overlays)</option>
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Return Audio Feed</label>
+                    <select
+                      className="om-form-select"
+                      value={callReturnAudio}
+                      onChange={(e) => setCallReturnAudio(e.target.value as any)}
+                    >
+                      <option value="master">Master Bus (Mix-Minus)</option>
+                      <option value="auxA">Auxiliary Bus A</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="om-form-group">
+                  <label className="om-form-label">Bandwidth Profile</label>
+                  <select
+                    className="om-form-select"
+                    value={callBandwidth}
+                    onChange={(e) => setCallBandwidth(e.target.value as 'high' | 'standard' | 'low')}
+                  >
+                    <option value="high">High (1080p · 4 Mbps)</option>
+                    <option value="standard">Standard (720p · 2 Mbps)</option>
+                    <option value="low">Low (480p · 800 kbps)</option>
+                  </select>
                 </div>
               </>
             )}
 
             {activeCategoryId === 'multiview' && (
-              <div className="vmix-mv-workspace" style={{ borderRadius: 4, overflow: 'hidden', height: '100%', minHeight: 480 }}>
-                {/* Top Half: Layers List (Left) and Templates (Right) */}
-                <div className="vmix-mv-top-half" style={{ minHeight: 220, maxHeight: 240, padding: '8px 10px' }}>
-                  {/* Left Column: Layers 1 to 10 */}
-                  <div className="vmix-mv-layers-col" style={{ overflowY: 'auto' }}>
-                    {Array.from({ length: 10 }, (_, i) => {
-                      const idx = i + 1
-                      const lyr = mvLayers.find((l) => l.index === idx) ?? {
-                        id: `mv-layer-${idx}`,
-                        index: idx,
-                        enabled: false,
-                        inputId: null,
-                        rect: { x: 0, y: 0, width: 1, height: 1 },
-                        crop: { top: 0, right: 0, bottom: 0, left: 0 },
-                        opacity: 1,
-                        borderRadius: 0,
-                        fit: 'cover' as LayerFit
-                      }
-                      const isSelected = selectedMvLayerIndex === idx
-
-                      return (
-                        <div
-                          key={idx}
-                          className="vmix-mv-row"
-                          style={{
-                            background: isSelected ? 'rgba(56, 189, 248, 0.15)' : 'transparent',
-                            borderRadius: 3,
-                            padding: '1px 4px',
-                            cursor: 'pointer'
-                          }}
-                          onClick={() => setSelectedMvLayerIndex(idx)}
-                        >
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                            <button
-                              type="button"
-                              style={{ border: 'none', background: 'transparent', color: '#94a3b8', fontSize: 8, cursor: 'pointer', padding: 0, lineHeight: 1 }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                if (idx > 1) {
-                                  setMvLayers((prev) => {
-                                    const copy = [...prev]
-                                    const curr = copy.find((l) => l.index === idx)!
-                                    const prevL = copy.find((l) => l.index === idx - 1)!
-                                    const tRect = { ...curr.rect }
-                                    const tInp = curr.inputId
-                                    const tEn = curr.enabled
-                                    curr.rect = { ...prevL.rect }
-                                    curr.inputId = prevL.inputId
-                                    curr.enabled = prevL.enabled
-                                    prevL.rect = tRect
-                                    prevL.inputId = tInp
-                                    prevL.enabled = tEn
-                                    return copy
-                                  })
-                                }
-                              }}
-                              title="Move layer up (z-index)"
-                            >
-                              ▲
-                            </button>
-                            <button
-                              type="button"
-                              style={{ border: 'none', background: 'transparent', color: '#94a3b8', fontSize: 8, cursor: 'pointer', padding: 0, lineHeight: 1 }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                if (idx < 10) {
-                                  setMvLayers((prev) => {
-                                    const copy = [...prev]
-                                    const curr = copy.find((l) => l.index === idx)!
-                                    const nextL = copy.find((l) => l.index === idx + 1)!
-                                    const tRect = { ...curr.rect }
-                                    const tInp = curr.inputId
-                                    const tEn = curr.enabled
-                                    curr.rect = { ...nextL.rect }
-                                    curr.inputId = nextL.inputId
-                                    curr.enabled = nextL.enabled
-                                    nextL.rect = tRect
-                                    nextL.inputId = tInp
-                                    nextL.enabled = tEn
-                                    return copy
-                                  })
-                                }
-                              }}
-                              title="Move layer down (z-index)"
-                            >
-                              ▼
-                            </button>
-                          </div>
-                          <span className="vmix-mv-row-num" title={`Layer ${idx}`}>
-                            {idx}
-                          </span>
-                          <input
-                            type="checkbox"
-                            className="vmix-mv-row-check"
-                            checked={lyr.enabled}
-                            onChange={(e) => {
-                              e.stopPropagation()
-                              setMvLayers((prev) =>
-                                prev.map((l) => (l.index === idx ? { ...l, enabled: e.target.checked } : l))
-                              )
-                            }}
-                            title={lyr.enabled ? `Disable Layer ${idx}` : `Enable Layer ${idx}`}
-                          />
-                          <select
-                            className="vmix-mv-row-select"
-                            value={lyr.inputId ?? ''}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              const val = e.target.value || null
-                              setMvLayers((prev) =>
-                                prev.map((l) =>
-                                  l.index === idx ? { ...l, inputId: val, enabled: Boolean(val) } : l
-                                )
-                              )
-                            }}
-                          >
-                            <option value="">None</option>
-                            {state.inputs.map((inp, inpIdx) => (
-                              <option key={inp.id} value={inp.id}>
-                                {inpIdx + 1} - {inp.name}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            className="vmix-mv-row-select"
-                            style={{ width: 80, flexShrink: 0, fontSize: 10, padding: '1px 3px' }}
-                            value={lyr.fit ?? 'cover'}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              setMvLayers((prev) =>
-                                prev.map((l) => (l.index === idx ? { ...l, fit: e.target.value as LayerFit } : l))
-                              )
-                            }}
-                            title="Aspect fit mode: Cover (Fill/No Stretch), Contain (Letterbox), Stretch"
-                          >
-                            <option value="cover">Cover (Fill)</option>
-                            <option value="contain">Contain</option>
-                            <option value="stretch">Stretch</option>
-                          </select>
-                          <button
-                            type="button"
-                            className="vmix-mv-row-btn"
-                            style={{ padding: '0 8px', fontSize: 10 }}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setSelectedMvLayerIndex(idx)
-                            }}
-                            title={`Select Layer ${idx} for fine-tuning`}
-                          >
-                            Edit
-                          </button>
-                        </div>
-                      )
-                    })}
-                  </div>
-
-                  {/* Right Column: Templates Box + Action Buttons */}
-                  <div className="vmix-mv-templates-col">
-                    <div className="vmix-mv-templates-box" style={{ height: 165 }}>
-                      <div className="vmix-mv-templates-grid">
-                        {MV_PRESETS.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            className={`vmix-mv-template-card ${mvTemplate === tpl.id ? 'is-active' : ''}`}
-                            onClick={() => handleApplyTemplate(tpl.id)}
-                            title={tpl.label}
-                          >
-                            {renderTemplateThumbnail(tpl.id)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {mvTemplate === 'custom-grid' && (
-                      <div
-                        style={{
-                          background: '#090d16',
-                          padding: '4px 8px',
-                          borderRadius: 4,
-                          border: '1px solid #1e293b',
-                          marginTop: 4,
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(5, 1fr)',
-                          gap: 4
-                        }}
-                      >
-                        <div>
-                          <label style={{ fontSize: 9.5, color: '#94a3b8', display: 'block' }}>Rows</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            value={mvCustomRows}
-                            onChange={(e) => {
-                              const r = Math.max(1, Math.min(5, Number(e.target.value)))
-                              setMvCustomRows(r)
-                              const rects = calculateCustomGridLayout(r, mvCustomCols, mvGap, mvMargin)
-                              setMvLayers((prev) =>
-                                prev.map((l, i) => (i < rects.length ? { ...l, rect: { ...rects[i]! }, enabled: Boolean(l.inputId) } : { ...l, enabled: false }))
-                              )
-                            }}
-                            style={{ width: '100%', fontSize: 10, padding: 2 }}
-                          />
-                        </div>
-                        <div>
-                          <label style={{ fontSize: 9.5, color: '#94a3b8', display: 'block' }}>Cols</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            value={mvCustomCols}
-                            onChange={(e) => {
-                              const c = Math.max(1, Math.min(5, Number(e.target.value)))
-                              setMvCustomCols(c)
-                              const rects = calculateCustomGridLayout(mvCustomRows, c, mvGap, mvMargin)
-                              setMvLayers((prev) =>
-                                prev.map((l, i) => (i < rects.length ? { ...l, rect: { ...rects[i]! }, enabled: Boolean(l.inputId) } : { ...l, enabled: false }))
-                              )
-                            }}
-                            style={{ width: '100%', fontSize: 10, padding: 2 }}
-                          />
-                        </div>
-                        <div>
-                          <label style={{ fontSize: 9.5, color: '#94a3b8', display: 'block' }}>Gap ({Math.round(mvGap * 100)}%)</label>
-                          <input
-                            type="range"
-                            min={0}
-                            max={8}
-                            step={0.5}
-                            value={mvGap * 100}
-                            onChange={(e) => {
-                              const g = Number(e.target.value) / 100
-                              setMvGap(g)
-                              const rects = calculateCustomGridLayout(mvCustomRows, mvCustomCols, g, mvMargin)
-                              setMvLayers((prev) =>
-                                prev.map((l, i) => (i < rects.length ? { ...l, rect: { ...rects[i]! } } : l))
-                              )
-                            }}
-                            style={{ width: '100%' }}
-                          />
-                        </div>
-                        <div>
-                          <label style={{ fontSize: 9.5, color: '#94a3b8', display: 'block' }}>Margin ({Math.round(mvMargin * 100)}%)</label>
-                          <input
-                            type="range"
-                            min={0}
-                            max={15}
-                            step={0.5}
-                            value={mvMargin * 100}
-                            onChange={(e) => {
-                              const m = Number(e.target.value) / 100
-                              setMvMargin(m)
-                              const rects = calculateCustomGridLayout(mvCustomRows, mvCustomCols, mvGap, m)
-                              setMvLayers((prev) =>
-                                prev.map((l, i) => (i < rects.length ? { ...l, rect: { ...rects[i]! } } : l))
-                              )
-                            }}
-                            style={{ width: '100%' }}
-                          />
-                        </div>
-                        <div>
-                          <label style={{ fontSize: 9.5, color: '#94a3b8', display: 'block' }}>Radius ({mvBorderRadius}px)</label>
-                          <input
-                            type="range"
-                            min={0}
-                            max={40}
-                            step={2}
-                            value={mvBorderRadius}
-                            onChange={(e) => {
-                              const rad = Number(e.target.value)
-                              setMvBorderRadius(rad)
-                              setMvLayers((prev) => prev.map((l) => ({ ...l, borderRadius: rad })))
-                            }}
-                            style={{ width: '100%' }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="vmix-mv-actions-row" style={{ marginTop: 6, display: 'flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="vmix-dialog-btn"
-                        style={{ padding: '2px 8px', fontSize: 10 }}
-                        onClick={() => {
-                          setMvLayers((prev) =>
-                            prev.map((l, i) => {
-                              const inp = state.inputs[i]
-                              return {
-                                ...l,
-                                inputId: inp?.id ?? l.inputId,
-                                enabled: Boolean(inp?.id ?? l.inputId)
-                              }
-                            })
-                          )
-                        }}
-                        title="Auto-assign first available inputs to layers"
-                      >
-                        Auto-Fill
-                      </button>
-                      <button
-                        type="button"
-                        className="vmix-dialog-btn"
-                        style={{ padding: '2px 8px', fontSize: 10 }}
-                        onClick={() => handleApplyTemplate(mvTemplate)}
-                        title="Reset all layer positions to current template defaults"
-                      >
-                        Reset Layout
-                      </button>
-                      <button
-                        type="button"
-                        className="vmix-dialog-btn"
-                        style={{ padding: '2px 8px', fontSize: 10 }}
-                        onClick={() => {
-                          setMvLayers((prev) =>
-                            prev.map((l) => ({ ...l, inputId: null, enabled: false }))
-                          )
-                        }}
-                        title="Clear all assigned inputs"
-                      >
-                        Clear All
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Selected Layer Quick Inspector Bar */}
-                <div
-                  style={{
-                    background: '#0d1117',
-                    padding: '4px 10px',
-                    borderTop: '1px solid #1e242e',
-                    borderBottom: '1px solid #1e242e',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 12,
-                    fontSize: 10.5,
-                    flexShrink: 0
-                  }}
-                >
-                  <span style={{ fontWeight: 700, color: '#38bdf8' }}>
-                    Layer {selectedMvLayerIndex} Controls:
-                  </span>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, color: '#94a3b8' }}>
-                    Zoom:
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={2.5}
-                      step={0.05}
-                      value={selectedMvLayer.rect.width}
-                      onChange={(e) => {
-                        const val = Number(e.target.value)
-                        const aspect = selectedMvLayer.rect.width / (selectedMvLayer.rect.height || 1)
-                        setMvLayers((prev) =>
-                          prev.map((l) =>
-                            l.index === selectedMvLayerIndex
-                              ? {
-                                  ...l,
-                                  rect: {
-                                    ...l.rect,
-                                    width: Number(val.toFixed(3)),
-                                    height: Number((val / (aspect || 1.777)).toFixed(3))
-                                  }
-                                }
-                              : l
-                          )
-                        )
-                      }}
-                      style={{ width: 65 }}
-                    />
-                    <span>{Math.round(selectedMvLayer.rect.width * 100)}%</span>
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, color: '#94a3b8' }}>
-                    Pan X:
-                    <input
-                      type="range"
-                      min={-0.5}
-                      max={1.5}
-                      step={0.01}
-                      value={selectedMvLayer.rect.x}
-                      onChange={(e) => {
-                        const val = Number(e.target.value)
-                        setMvLayers((prev) =>
-                          prev.map((l) =>
-                            l.index === selectedMvLayerIndex ? { ...l, rect: { ...l.rect, x: val } } : l
-                          )
-                        )
-                      }}
-                      style={{ width: 65 }}
-                    />
-                    <span>{Math.round(selectedMvLayer.rect.x * 100)}%</span>
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, color: '#94a3b8' }}>
-                    Pan Y:
-                    <input
-                      type="range"
-                      min={-0.5}
-                      max={1.5}
-                      step={0.01}
-                      value={selectedMvLayer.rect.y}
-                      onChange={(e) => {
-                        const val = Number(e.target.value)
-                        setMvLayers((prev) =>
-                          prev.map((l) =>
-                            l.index === selectedMvLayerIndex ? { ...l, rect: { ...l.rect, y: val } } : l
-                          )
-                        )
-                      }}
-                      style={{ width: 65 }}
-                    />
-                    <span>{Math.round(selectedMvLayer.rect.y * 100)}%</span>
-                  </label>
-                  <button
-                    type="button"
-                    className="vmix-dialog-btn"
-                    style={{ padding: '1px 6px', fontSize: 10, marginLeft: 'auto' }}
-                    onClick={() => {
-                      const rects =
-                        mvTemplate === 'custom-grid'
-                          ? calculateCustomGridLayout(mvCustomRows, mvCustomCols, mvGap, mvMargin)
-                          : getMultiViewPreset(mvTemplate)
-                      const defRect = rects[selectedMvLayerIndex - 1] ?? { x: 0, y: 0, width: 1, height: 1 }
-                      setMvLayers((prev) =>
-                        prev.map((l) =>
-                          l.index === selectedMvLayerIndex
-                            ? { ...l, rect: { ...defRect }, crop: { top: 0, right: 0, bottom: 0, left: 0 } }
-                            : l
-                        )
+              <>
+                <div className="om-form-group">
+                  <label className="om-form-label">MultiView Layout Preset</label>
+                  <select
+                    className="om-form-select"
+                    value={mvTemplate}
+                    onChange={(e) => {
+                      setMvTemplate(e.target.value)
+                      const rects = getMultiViewPreset(e.target.value)
+                      setMvLayers(
+                        rects.map((r, idx) => ({
+                          id: `layer-${idx + 1}`,
+                          index: idx + 1,
+                          enabled: true,
+                          inputId: state.inputs[idx]?.id ?? null,
+                          rect: { ...r },
+                          crop: { top: 0, bottom: 0, left: 0, right: 0 },
+                          opacity: 1
+                        }))
                       )
                     }}
-                    title="Reset selected layer to template default"
                   >
-                    Reset Box
-                  </button>
+                    {MV_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                {/* Bottom Half: Live Composite Video Preview & Far Right Vertical Zoom Slider */}
-                <div className="vmix-mv-bottom-half" style={{ minHeight: 220 }}>
-                  <div
-                    className="vmix-mv-preview-container"
-                    onClick={(e) => {
-                      if (!previewFrameRef.current) return
-                      const bounds = previewFrameRef.current.getBoundingClientRect()
-                      const clickX = (e.clientX - bounds.left) / bounds.width
-                      const clickY = (e.clientY - bounds.top) / bounds.height
-                      for (let i = 10; i >= 1; i--) {
-                        const l = mvLayers.find((layer) => layer.index === i)
-                        if (l && l.enabled && l.inputId) {
-                          const r = l.rect
-                          if (clickX >= r.x && clickX <= r.x + r.width && clickY >= r.y && clickY <= r.y + r.height) {
-                            setSelectedMvLayerIndex(i)
-                            break
-                          }
-                        }
-                      }
-                    }}
-                  >
-                    <div
-                      className="vmix-mv-preview-frame"
-                      ref={previewFrameRef}
-                      style={{
-                        width: 640,
-                        height: 360,
-                        transform: `scale(${mvZoom})`,
-                        transformOrigin: 'center center'
-                      }}
-                    >
-                      <canvas
-                        ref={previewCanvasRef}
-                        width={640}
-                        height={360}
-                        style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
-                      />
-                      {/* Interactive Bounding Box for Selected Layer */}
-                      {selectedMvLayer.enabled && selectedMvLayer.inputId && (
-                        <div
-                          className="vmix-input-preview__box"
-                          style={{
-                            position: 'absolute',
-                            left: `${selectedMvLayer.rect.x * 100}%`,
-                            top: `${selectedMvLayer.rect.y * 100}%`,
-                            width: `${selectedMvLayer.rect.width * 100}%`,
-                            height: `${selectedMvLayer.rect.height * 100}%`
-                          }}
-                          title={`Drag to position MultiView Layer ${selectedMvLayerIndex}`}
-                          onPointerDown={beginDrag('move')}
-                          onPointerMove={moveDrag}
-                          onPointerUp={endDrag}
-                          onPointerCancel={endDrag}
-                        >
-                          <div className="vmix-input-preview__crosshair" />
-                          <div
-                            style={{
-                              position: 'absolute',
-                              top: 3,
-                              left: 4,
-                              background: '#0284c7',
-                              color: '#ffffff',
-                              fontSize: 10,
-                              fontWeight: 700,
-                              padding: '1px 5px',
-                              borderRadius: 2,
-                              pointerEvents: 'none',
-                              userSelect: 'none',
-                              boxShadow: '0 1px 3px rgba(0,0,0,0.4)'
-                            }}
-                          >
-                            Layer {selectedMvLayerIndex}
-                          </div>
-                          {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((handle) => (
-                            <span
-                              key={handle}
-                              className={`vmix-input-preview__handle vmix-input-preview__handle--${handle}`}
-                              title={`Resize ${handle.toUpperCase()}`}
-                              onPointerDown={beginDrag('resize', handle)}
-                              onPointerMove={moveDrag}
-                              onPointerUp={endDrag}
-                              onPointerCancel={endDrag}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">
+                      <span>Border Gap</span>
+                      <span className="om-form-label-hint">{mvGap}px</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={48}
+                      value={mvGap}
+                      onChange={(e) => setMvGap(Number(e.target.value))}
+                    />
                   </div>
-
-                  {/* Far Right: Vertical Zoom Slider Strip */}
-                  <div className="vmix-mv-slider-strip">
-                    <button
-                      type="button"
-                      className="vmix-mv-slider-toggle-btn"
-                      onClick={() => setMvZoom((prev) => (prev > 1.05 ? 1.0 : 1.5))}
-                      title="Toggle Fit / Zoom"
-                    >
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                        <rect x="1.5" y="1.5" width="13" height="13" rx="1" />
-                        <rect x="5" y="5" width="6" height="6" fill="currentColor" />
-                      </svg>
-                    </button>
-                    <div
-                      className="vmix-mv-slider-track-wrap"
-                      ref={sliderTrackRef}
-                      onPointerDown={handleTrackPointerDown}
-                      title={`Zoom: ${Math.round(mvZoom * 100)}% (Drag up/down to zoom)`}
-                    >
-                      <div className="vmix-mv-slider-track-line" />
-                      <div className="vmix-mv-slider-ticks">
-                        {Array.from({ length: 9 }).map((_, i) => (
-                          <div key={i} className="vmix-mv-slider-tick" />
-                        ))}
-                      </div>
-                      <div
-                        className="vmix-mv-slider-thumb"
-                        style={{
-                          top: `${Math.max(6, Math.min(94, (1 - (mvZoom - 0.5) / 2.0) * 100))}%`
-                        }}
-                      />
-                    </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">
+                      <span>Outer Margin</span>
+                      <span className="om-form-label-hint">{mvMargin}px</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={64}
+                      value={mvMargin}
+                      onChange={(e) => setMvMargin(Number(e.target.value))}
+                    />
                   </div>
                 </div>
-              </div>
+              </>
             )}
 
             {activeCategoryId === 'bible' && (
               <>
-                <div style={{ display: 'flex', gap: 6, marginBottom: 12, borderBottom: '1px solid #334155', paddingBottom: 8 }}>
-                  <button
-                    type="button"
-                    className={`vmix-tab-btn ${bibleSubMode === 'manual' ? 'is-active' : ''}`}
-                    onClick={() => setBibleSubMode('manual')}
-                  >
-                    📖 Manual Bible Navigator
-                  </button>
-                  <button
-                    type="button"
-                    className={`vmix-tab-btn ${bibleSubMode === 'ai' ? 'is-active' : ''}`}
-                    onClick={() => setBibleSubMode('ai')}
-                  >
-                    ✨ AI Scripture Assistant & Topics
-                  </button>
-                </div>
-
-                {bibleSubMode === 'manual' ? (
-                  <>
-                    <div className="vmix-form-group">
-                      <label>Quick Reference Search / Voice Transcript</label>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <input
-                          type="text"
-                          value={bibleSearchQuery}
-                          onChange={(e) => setBibleSearchQuery(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              if (!bibleSearchQuery.trim()) return
-                              const detected = detectBibleVerses(bibleSearchQuery)
-                              if (detected.length > 0 && detected[0]) {
-                                const d = detected[0]
-                                setBibleBook(d.book)
-                                setBibleChapter(d.chapter)
-                                setBibleVerse(d.verse)
-                                setName(`Bible — ${d.book} ${d.chapter}:${d.verse} (${bibleTranslation})`)
-                              } else {
-                                const parsed = parseReference(bibleSearchQuery)
-                                if (parsed) {
-                                  setBibleBook(parsed.book)
-                                  setBibleChapter(parsed.chapter)
-                                  setBibleVerse(parsed.verse)
-                                  setName(`Bible — ${parsed.book} ${parsed.chapter}:${parsed.verse} (${bibleTranslation})`)
-                                }
-                              }
-                            }
-                          }}
-                          placeholder="e.g. John 3:16, Romans 8:28, or spoken text..."
-                        />
-                        <button
-                          type="button"
-                          className="vmix-preset-btn"
-                          style={{ padding: '0 12px', whiteSpace: 'nowrap' }}
-                          onClick={() => {
-                            if (!bibleSearchQuery.trim()) return
-                            const detected = detectBibleVerses(bibleSearchQuery)
-                            if (detected.length > 0 && detected[0]) {
-                              const d = detected[0]
-                              setBibleBook(d.book)
-                              setBibleChapter(d.chapter)
-                              setBibleVerse(d.verse)
-                              setName(`Bible — ${d.book} ${d.chapter}:${d.verse} (${bibleTranslation})`)
-                            } else {
-                              const parsed = parseReference(bibleSearchQuery)
-                              if (parsed) {
-                                setBibleBook(parsed.book)
-                                setBibleChapter(parsed.chapter)
-                                setBibleVerse(parsed.verse)
-                                setName(`Bible — ${parsed.book} ${parsed.chapter}:${parsed.verse} (${bibleTranslation})`)
-                              }
-                            }
-                          }}
-                        >
-                          Find Verse
-                        </button>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
-                      <div className="vmix-form-group">
-                        <label>Book of the Bible</label>
-                        <select
-                          value={bibleBook}
-                          onChange={(e) => {
-                            const newBook = e.target.value
-                            setBibleBook(newBook)
-                            const maxCh = getMaxChapters(newBook)
-                            const safeCh = Math.min(bibleChapter, maxCh)
-                            const maxV = getMaxVerses(newBook, safeCh)
-                            const safeV = Math.min(bibleVerse, maxV)
-                            setBibleChapter(safeCh)
-                            setBibleVerse(safeV)
-                            setName(`Bible — ${newBook} ${safeCh}:${safeV} (${bibleTranslation})`)
-                          }}
-                        >
-                          <optgroup label="New Testament (27 Books)">
-                            {BIBLE_CANON.NT.map((b) => (
-                              <option key={b} value={b}>{b}</option>
-                            ))}
-                          </optgroup>
-                          <optgroup label="Old Testament (39 Books)">
-                            {BIBLE_CANON.OT.map((b) => (
-                              <option key={b} value={b}>{b}</option>
-                            ))}
-                          </optgroup>
-                        </select>
-                      </div>
-
-                      <div className="vmix-form-group">
-                        <label>Chapter (1–{getMaxChapters(bibleBook)})</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={getMaxChapters(bibleBook)}
-                          value={bibleChapter}
-                          onChange={(e) => {
-                            const val = Math.max(1, Math.min(getMaxChapters(bibleBook), Number(e.target.value) || 1))
-                            setBibleChapter(val)
-                            const maxV = getMaxVerses(bibleBook, val)
-                            const safeV = Math.min(bibleVerse, maxV)
-                            setBibleVerse(safeV)
-                            setName(`Bible — ${bibleBook} ${val}:${safeV} (${bibleTranslation})`)
-                          }}
-                        />
-                      </div>
-
-                      <div className="vmix-form-group">
-                        <label>Verse (1–{getMaxVerses(bibleBook, bibleChapter)})</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={getMaxVerses(bibleBook, bibleChapter)}
-                          value={bibleVerse}
-                          onChange={(e) => {
-                            const val = Math.max(1, Math.min(getMaxVerses(bibleBook, bibleChapter), Number(e.target.value) || 1))
-                            setBibleVerse(val)
-                            setName(`Bible — ${bibleBook} ${bibleChapter}:${val} (${bibleTranslation})`)
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Quick navigation stepper bar */}
-                    <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
-                      <button
-                        type="button"
-                        className="vmix-preset-btn"
-                        style={{ flex: 1, padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => {
-                          const prev = getAdjacentVerse(bibleBook, bibleChapter, bibleVerse, 'prev')
-                          setBibleBook(prev.book)
-                          setBibleChapter(prev.chapter)
-                          setBibleVerse(prev.verse)
-                          setName(`Bible — ${prev.book} ${prev.chapter}:${prev.verse} (${bibleTranslation})`)
-                        }}
-                      >
-                        ‹ Prev Verse
-                      </button>
-                      <button
-                        type="button"
-                        className="vmix-preset-btn"
-                        style={{ flex: 1, padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => {
-                          const next = getAdjacentVerse(bibleBook, bibleChapter, bibleVerse, 'next')
-                          setBibleBook(next.book)
-                          setBibleChapter(next.chapter)
-                          setBibleVerse(next.verse)
-                          setName(`Bible — ${next.book} ${next.chapter}:${next.verse} (${bibleTranslation})`)
-                        }}
-                      >
-                        Next Verse ›
-                      </button>
-                      <button
-                        type="button"
-                        className="vmix-preset-btn"
-                        style={{ flex: 1, padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => {
-                          const prevCh = getAdjacentVerse(bibleBook, bibleChapter, 1, 'prevChapter')
-                          setBibleBook(prevCh.book)
-                          setBibleChapter(prevCh.chapter)
-                          setBibleVerse(1)
-                          setName(`Bible — ${prevCh.book} ${prevCh.chapter}:1 (${bibleTranslation})`)
-                        }}
-                      >
-                        ‹ Prev Chapter
-                      </button>
-                      <button
-                        type="button"
-                        className="vmix-preset-btn"
-                        style={{ flex: 1, padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => {
-                          const nextCh = getAdjacentVerse(bibleBook, bibleChapter, 1, 'nextChapter')
-                          setBibleBook(nextCh.book)
-                          setBibleChapter(nextCh.chapter)
-                          setBibleVerse(1)
-                          setName(`Bible — ${nextCh.book} ${nextCh.chapter}:1 (${bibleTranslation})`)
-                        }}
-                      >
-                        Next Chapter ›
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="vmix-form-group">
-                      <label>AI Topic / Sermon Theme Search</label>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <input
-                          type="text"
-                          value={bibleAiPrompt}
-                          onChange={(e) => setBibleAiPrompt(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              if (!bibleAiPrompt.trim()) return
-                              const found = findScripturesByTopicOrPrompt(bibleAiPrompt, bibleTranslation, 8)
-                              setBibleAiResults(found)
-                            }
-                          }}
-                          placeholder="e.g. facing life storms, overcoming fear, healing, faith..."
-                        />
-                        <button
-                          type="button"
-                          className="vmix-preset-btn"
-                          style={{ padding: '0 12px', whiteSpace: 'nowrap' }}
-                          onClick={() => {
-                            if (!bibleAiPrompt.trim()) return
-                            const found = findScripturesByTopicOrPrompt(bibleAiPrompt, bibleTranslation, 8)
-                            setBibleAiResults(found)
-                          }}
-                        >
-                          Search AI
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="vmix-form-group">
-                      <label>Sermon Theme Quick Tags</label>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-                        {THEMATIC_TOPICS.map((top) => {
-                          const isSel = bibleAiTopic === top.name
-                          return (
-                            <button
-                              key={top.id}
-                              type="button"
-                              className={`vmix-preset-btn ${isSel ? 'is-active' : ''}`}
-                              style={{ padding: '3px 8px', fontSize: 11 }}
-                              onClick={() => {
-                                setBibleAiTopic(top.name)
-                                setBibleAiResults(getTopicVerses(top.id, bibleTranslation))
-                              }}
-                            >
-                              {top.icon} {top.name}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="vmix-form-group">
-                      <label>Curated Theme Scriptures (Click to Select)</label>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 160, overflowY: 'auto', marginBottom: 10 }}>
-                        {bibleAiResults.map((item, idx) => {
-                          const isCur = bibleBook === item.book && bibleChapter === item.chapter && bibleVerse === item.verse
-                          const previewSnippet = getVerseText(item.book, item.chapter, item.verse, bibleTranslation) ?? ''
-                          return (
-                            <button
-                              key={idx}
-                              type="button"
-                              style={{
-                                textAlign: 'left',
-                                padding: '6px 10px',
-                                borderRadius: 4,
-                                background: isCur ? '#0284c7' : '#1e293b',
-                                color: isCur ? '#ffffff' : '#cbd5e1',
-                                border: isCur ? '1px solid #38bdf8' : '1px solid #334155',
-                                cursor: 'pointer',
-                                fontSize: 11
-                              }}
-                              onClick={() => {
-                                setBibleBook(item.book)
-                                setBibleChapter(item.chapter)
-                                setBibleVerse(item.verse)
-                                setName(`Bible — ${item.book} ${item.chapter}:${item.verse} (${bibleTranslation})`)
-                              }}
-                            >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
-                                <span style={{ fontWeight: 700, color: isCur ? '#ffffff' : '#38bdf8' }}>{item.ref}</span>
-                                <span style={{ opacity: 0.7, fontSize: 10 }}>{item.theme}</span>
-                              </div>
-                              <div style={{ fontSize: 11, fontStyle: 'italic', opacity: 0.9, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                &ldquo;{previewSnippet}&rdquo;
-                              </div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-                  <div className="vmix-form-group">
-                    <label>Translation</label>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Translation</label>
                     <select
+                      className="om-form-select"
                       value={bibleTranslation}
-                      onChange={(e) => {
-                        const tr = e.target.value
-                        setBibleTranslation(tr)
-                        setName(`Bible — ${bibleBook} ${bibleChapter}:${bibleVerse} (${tr})`)
-                      }}
+                      onChange={(e) => setBibleTranslation(e.target.value)}
                     >
-                      <option value="KJV">KJV (King James Version - Public Domain)</option>
-                      <option value="WEB">WEB (World English Bible - Public Domain)</option>
-                      <option value="NIV">NIV (Requires User API.Bible Key / License)</option>
-                      <option value="ESV">ESV (Requires User API.Bible Key / License)</option>
-                      <option value="NKJV">NKJV (User Custom Import / License)</option>
+                      <option value="KJV">King James Version (KJV)</option>
+                      <option value="ESV">English Standard Version (ESV)</option>
+                      <option value="NIV">New International Version (NIV)</option>
+                      <option value="BBE">Bible in Basic English (BBE)</option>
+                      <option value="WEB">World English Bible (WEB)</option>
                     </select>
                   </div>
-
-                  <div className="vmix-form-group">
-                    <label>Display Layout</label>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Layout Mode</label>
                     <select
+                      className="om-form-select"
                       value={bibleDisplayMode}
                       onChange={(e) => setBibleDisplayMode(e.target.value as 'lower-third' | 'full-screen' | 'split-screen')}
                     >
-                      <option value="lower-third">Lower Third Graphic (Overlay)</option>
-                      <option value="full-screen">Full Screen Projection Slide</option>
-                      <option value="split-screen">Split Screen / Side Panel</option>
+                      <option value="lower-third">Lower Third (Live Broadcast)</option>
+                      <option value="full-screen">Full Screen (Sanctuary Projector)</option>
+                      <option value="split-screen">Split Screen (Side Card)</option>
                     </select>
                   </div>
+                </div>
 
-                  <div className="vmix-form-group">
-                    <label>Visual Sanctuary Theme</label>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Book</label>
                     <select
-                      value={bibleTheme}
-                      onChange={(e) => setBibleTheme(e.target.value as 'sanctuary' | 'modern-dark' | 'broadcast-blue' | 'warm-gold')}
+                      className="om-form-select"
+                      value={bibleBook}
+                      onChange={(e) => {
+                        setBibleBook(e.target.value)
+                        setBibleChapter(1)
+                        setBibleVerse(1)
+                      }}
                     >
-                      <option value="sanctuary">Sanctuary Navy (#0f172a)</option>
-                      <option value="modern-dark">Modern Dark (#0a0a0a)</option>
-                      <option value="broadcast-blue">Broadcast Blue (#0a192f)</option>
-                      <option value="warm-gold">Warm Gold (#281805)</option>
+                      {ALL_BIBLE_BOOKS.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
                     </select>
                   </div>
-                </div>
-
-                <div className="vmix-form-group">
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Chapter</label>
                     <input
-                      type="checkbox"
-                      checked={bibleAutoDetect}
-                      onChange={(e) => setBibleAutoDetect(e.target.checked)}
+                      type="number"
+                      className="om-form-input"
+                      min={1}
+                      max={getMaxChapters(bibleBook)}
+                      value={bibleChapter}
+                      onChange={(e) => setBibleChapter(Number(e.target.value))}
                     />
-                    <span>Auto-detect Scripture from Live Preacher Audio / Speech Worklet (Offline)</span>
-                  </label>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Verse</label>
+                    <input
+                      type="number"
+                      className="om-form-input"
+                      min={1}
+                      max={getMaxVerses(bibleBook, bibleChapter)}
+                      value={bibleVerse}
+                      onChange={(e) => setBibleVerse(Number(e.target.value))}
+                    />
+                  </div>
                 </div>
 
-                {/* Live Verse Text Preview Card */}
-                <div
-                  style={{
-                    padding: 12,
-                    background: '#090d14',
-                    border: '1px solid #334155',
-                    borderRadius: 4,
-                    marginBottom: 12
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: '#38bdf8' }}>
-                      {bibleBook} {bibleChapter}:{bibleVerse} [{bibleTranslation}]
-                    </span>
-                    <span style={{ fontSize: 10, color: '#94a3b8' }}>{bibleDisplayMode} · {bibleTheme}</span>
-                  </div>
-                  <div style={{ fontSize: 13, color: '#e2e8f0', lineHeight: 1.5, fontStyle: 'italic' }}>
-                    &ldquo;{getVerseText(bibleBook, bibleChapter, bibleVerse, bibleTranslation) || 'Thy word is a lamp unto my feet, and a light unto my path. (Psalms 119:105)'}&rdquo;
-                  </div>
+                <div className="om-form-group">
+                  <label className="om-form-label">Theme Background</label>
+                  <select
+                    className="om-form-select"
+                    value={bibleTheme}
+                    onChange={(e) => setBibleTheme(e.target.value as 'sanctuary' | 'warm-gold' | 'modern-dark' | 'broadcast-blue')}
+                  >
+                    <option value="sanctuary">Sanctuary (Deep Navy & Cyan)</option>
+                    <option value="warm-gold">Warm Gold (Majestic Gold & Amber)</option>
+                    <option value="modern-dark">Modern Dark (Clean Broadcast)</option>
+                    <option value="broadcast-blue">Broadcast Blue (Vibrant Accent)</option>
+                  </select>
                 </div>
               </>
             )}
 
             {activeCategoryId === 'song' && (
               <>
-                <div style={{ display: 'flex', gap: 6, marginBottom: 12, borderBottom: '1px solid #334155', paddingBottom: 8 }}>
-                  <button
-                    type="button"
-                    className={`vmix-tab-btn ${songSubMode === 'library' ? 'is-active' : ''}`}
-                    onClick={() => setSongSubMode('library')}
-                  >
-                    🎵 Hymn & Song Library ({BUILTIN_WORSHIP_SONGS.length} Classics)
-                  </button>
-                  <button
-                    type="button"
-                    className={`vmix-tab-btn ${songSubMode === 'ai' ? 'is-active' : ''}`}
-                    onClick={() => setSongSubMode('ai')}
-                  >
-                    ✨ AI Worship Song Generator
-                  </button>
-                </div>
-
-                {songSubMode === 'library' ? (
-                  <>
-                    <div className="vmix-form-group">
-                      <label>Preset Hymns & Worship Songs</label>
-                      <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-                        <input
-                          type="text"
-                          value={songSearchFilter}
-                          onChange={(e) => setSongSearchFilter(e.target.value)}
-                          placeholder="Filter hymns by title, lyrics, author..."
-                          style={{ fontSize: 11 }}
-                        />
-                      </div>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 110, overflowY: 'auto', marginBottom: 8, padding: 4, background: '#0b101b', borderRadius: 4 }}>
-                        {BUILTIN_WORSHIP_SONGS.filter((s) => {
-                          if (!songSearchFilter.trim()) return true
-                          const q = songSearchFilter.toLowerCase()
-                          return s.title.toLowerCase().includes(q) || (s.author ?? '').toLowerCase().includes(q) || s.slides.some((sl) => sl.toLowerCase().includes(q))
-                        }).map((song) => {
-                          const isSel = songSelectedId === song.id
-                          return (
-                            <button
-                              key={song.id}
-                              type="button"
-                              className={`vmix-preset-btn ${isSel ? 'is-active' : ''}`}
-                              style={{ padding: '4px 10px', fontSize: 11 }}
-                              onClick={() => {
-                                setSongSelectedId(song.id)
-                                setSongTitle(song.title)
-                                setSongAuthor(song.author ?? '')
-                                setSongLyricsText(song.slides.join('\n---\n'))
-                                setName(`Song — ${song.title}`)
-                              }}
-                            >
-                              {song.title} ({song.slides.length} slides)
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="vmix-form-group">
-                      <label>AI Worship Song Generation Prompt</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: 6, marginBottom: 8 }}>
-                        <input
-                          type="text"
-                          value={songAiTheme}
-                          onChange={(e) => setSongAiTheme(e.target.value)}
-                          placeholder="Theme: e.g. Holy Spirit, Grace & Cross, Morning Surrender..."
-                        />
-                        <select
-                          value={songAiStyle}
-                          onChange={(e) => setSongAiStyle(e.target.value)}
-                        >
-                          <option value="contemporary">Contemporary Worship</option>
-                          <option value="traditional">Traditional Hymnal</option>
-                          <option value="gospel">Gospel & Soul</option>
-                          <option value="acoustic">Acoustic / Meditative</option>
-                        </select>
-                        <button
-                          type="button"
-                          className="vmix-preset-btn"
-                          style={{ padding: '0 14px', whiteSpace: 'nowrap' }}
-                          onClick={() => {
-                            const generated = generateWorshipSong(songAiTheme, songAiStyle)
-                            setSongTitle(generated.title)
-                            setSongAuthor(generated.author ?? 'AI Worship Assistant')
-                            setSongLyricsText(generated.slides.join('\n---\n'))
-                            setName(`Song — ${generated.title}`)
-                          }}
-                        >
-                          Generate Song
-                        </button>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
-                  <div className="vmix-form-group">
-                    <label>Song Title</label>
-                    <input
-                      type="text"
-                      value={songTitle}
-                      onChange={(e) => {
-                        setSongTitle(e.target.value)
-                        setName(`Song — ${e.target.value}`)
-                      }}
-                      placeholder="e.g. Amazing Grace, 10,000 Reasons..."
-                    />
-                  </div>
-
-                  <div className="vmix-form-group">
-                    <label>Author / Composer</label>
-                    <input
-                      type="text"
-                      value={songAuthor}
-                      onChange={(e) => setSongAuthor(e.target.value)}
-                      placeholder="e.g. John Newton"
-                    />
-                  </div>
-                </div>
-
-                <div className="vmix-form-group">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <label>Lyrics Verses & Slides (Separate slides with &apos;---&apos;)</label>
-                    <span style={{ fontSize: 10, color: '#10b981', fontWeight: 700 }}>
-                      {songLyricsText.split(/\n---+\n|\n\n\n+/).filter((s) => s.trim()).length} Slides Detected
-                    </span>
-                  </div>
-                  <textarea
-                    rows={5}
-                    value={songLyricsText}
-                    onChange={(e) => setSongLyricsText(e.target.value)}
-                    placeholder="Enter lyrics. Separate slide chunks using '---' line..."
-                    style={{ width: '100%', resize: 'vertical' }}
-                  />
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="vmix-form-group">
-                    <label>Display Presentation Layout</label>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Built-in Hymn Library</label>
                     <select
+                      className="om-form-select"
+                      value={selectedHymn}
+                      onChange={(e) => {
+                        const h = BUILTIN_WORSHIP_SONGS.find((s) => s.title === e.target.value)
+                        if (h) {
+                          setSelectedHymn(h.title)
+                          setSongTitle(h.title)
+                          setSongAuthor(h.author ?? '')
+                          setSongLyricsText(h.slides.join('\n\n---\n\n'))
+                          if (!name) setName(h.title)
+                        }
+                      }}
+                    >
+                      {BUILTIN_WORSHIP_SONGS.map((h) => (
+                        <option key={h.title} value={h.title}>
+                          {h.title} — {h.author}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Theme</label>
+                    <select
+                      className="om-form-select"
+                      value={songTheme}
+                      onChange={(e) => setSongTheme(e.target.value as 'sanctuary' | 'warm-gold' | 'modern-dark' | 'broadcast-blue')}
+                    >
+                      <option value="sanctuary">Sanctuary</option>
+                      <option value="warm-gold">Warm Gold</option>
+                      <option value="modern-dark">Modern Dark</option>
+                      <option value="broadcast-blue">Broadcast Blue</option>
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Display Mode</label>
+                    <select
+                      className="om-form-select"
                       value={songDisplayMode}
                       onChange={(e) => setSongDisplayMode(e.target.value as 'lower-third' | 'full-screen' | 'split-screen')}
                     >
-                      <option value="lower-third">Lower Third Graphic (Overlay)</option>
-                      <option value="full-screen">Full Screen Projection Slides</option>
-                      <option value="split-screen">Split Screen / Side Panel</option>
+                      <option value="full-screen">Full Screen (Sanctuary Projection)</option>
+                      <option value="lower-third">Lower Third (Live Broadcast)</option>
+                      <option value="split-screen">Split Screen (Side Card)</option>
                     </select>
                   </div>
+                </div>
 
-                  <div className="vmix-form-group">
-                    <label>Worship Visual Theme</label>
-                    <select
-                      value={songTheme}
-                      onChange={(e) => setSongTheme(e.target.value as 'sanctuary' | 'modern-dark' | 'broadcast-blue' | 'warm-gold')}
-                    >
-                      <option value="sanctuary">Sanctuary Navy (#0f172a)</option>
-                      <option value="modern-dark">Modern Dark (#0a0a0a)</option>
-                      <option value="broadcast-blue">Broadcast Blue (#0a192f)</option>
-                      <option value="warm-gold">Warm Gold (#281805)</option>
-                    </select>
-                  </div>
+                <div className="om-form-group">
+                  <label className="om-form-label">
+                    <span>Lyrics (Use --- to separate slides)</span>
+                    <span className="om-form-label-hint">Slide 1 previewed on right</span>
+                  </label>
+                  <textarea
+                    className="om-form-input"
+                    style={{ height: 120, padding: 10, fontFamily: 'inherit', resize: 'vertical' }}
+                    value={songLyricsText}
+                    onChange={(e) => setSongLyricsText(e.target.value)}
+                  />
                 </div>
               </>
             )}
 
-            {selectedKind === 'title' && activeCategoryId !== 'bible' && activeCategoryId !== 'song' && (
-              <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 8 }}>
-                {/* 12 Category Tab Strip */}
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: 2,
-                    overflowX: 'auto',
-                    borderBottom: '1px solid #1e293b',
-                    paddingBottom: 2,
-                    scrollbarWidth: 'thin'
-                  }}
-                >
-                  {GT_CATEGORIES.map((cat) => {
-                    const isTabActive = gtCategory === cat
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => {
-                          setGtCategory(cat)
-                          const presets = getGtPresetsByCategory(cat)
-                          if (presets.length > 0 && presets[0]) {
-                            setSelectedGtPresetId(presets[0].id)
-                          }
-                        }}
-                        style={{
-                          background: isTabActive ? '#0284c7' : 'transparent',
-                          color: isTabActive ? '#ffffff' : '#94a3b8',
-                          border: 'none',
-                          borderBottom: isTabActive ? '2px solid #38bdf8' : '2px solid transparent',
-                          borderRadius: '4px 4px 0 0',
-                          padding: '6px 10px',
-                          fontSize: 11,
-                          fontWeight: isTabActive ? 700 : 500,
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                          transition: 'all 0.12s ease'
-                        }}
-                      >
-                        {cat}
-                      </button>
-                    )
-                  })}
+            {activeCategoryId === 'playlist' && (
+              <div className="om-form-group">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="om-form-label">Playlist Clips & Media</label>
+                  <button
+                    type="button"
+                    className="om-file-picker-btn"
+                    onClick={async () => {
+                      if (typeof window !== 'undefined' && window.openmix?.pickFile) {
+                        const file = await window.openmix.pickFile({
+                          title: 'Add Media File to Playlist',
+                          filters: [{ name: 'Media Files', extensions: ['mp4', 'mkv', 'mov', 'mp3', 'wav', 'png', 'jpg'] }]
+                        })
+                        if (file) {
+                          const fileName = file.split(/[/\\]/).pop() || 'Clip'
+                          setPlaylistItems((prev) => [
+                            ...prev,
+                            {
+                              id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                              name: fileName,
+                              filePath: file
+                            }
+                          ])
+                        }
+                      }
+                    }}
+                  >
+                    <IconFolder size={14} /> Add Clip...
+                  </button>
                 </div>
 
-                {/* Search Bar, Browse Button & GT Title Designer Button */}
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <div style={{ position: 'relative', flex: 1 }}>
-                    <input
-                      type="text"
-                      value={gtSearchQuery}
-                      onChange={(e) => setGtSearchQuery(e.target.value)}
-                      placeholder="Search title templates (e.g. Action Red, Wafer, Scoreboard)..."
-                      style={{
-                        width: '100%',
-                        background: '#090d16',
-                        border: '1px solid #334155',
-                        borderRadius: 4,
-                        padding: '6px 10px',
-                        color: '#f8fafc',
-                        fontSize: 11.5
-                      }}
-                    />
-                    {gtSearchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setGtSearchQuery('')}
+                <div
+                  style={{
+                    background: '#151f30',
+                    border: '1px solid #334155',
+                    borderRadius: 8,
+                    maxHeight: 180,
+                    overflowY: 'auto'
+                  }}
+                >
+                  {playlistItems.length === 0 ? (
+                    <div style={{ padding: 24, textAlign: 'center', color: '#64748b', fontSize: 12 }}>
+                      No clips added to playlist yet. Click "Add Clip..." to select videos or music.
+                    </div>
+                  ) : (
+                    playlistItems.map((item, idx) => (
+                      <div
+                        key={item.id}
                         style={{
-                          position: 'absolute',
-                          right: 8,
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          background: 'none',
-                          border: 'none',
-                          color: '#64748b',
-                          cursor: 'pointer',
+                          padding: '8px 12px',
+                          borderBottom: '1px solid #202d40',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
                           fontSize: 12
                         }}
                       >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void browseGtTemplate()}
-                    className="vmix-dialog-btn"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '6px 14px',
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      background: '#1e293b',
-                      color: '#f8fafc',
-                      border: '1px solid #38bdf8',
-                      borderRadius: 4,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap'
-                    }}
-                    title="Browse local title file (*.gtzip, *.xaml, *.html)"
-                  >
-                    <IconFolder size={13} />
-                    Browse
-                  </button>
-                  {onOpenGtDesigner && (
-                    <button
-                      type="button"
-                      onClick={onOpenGtDesigner}
-                      className="vmix-dialog-btn"
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '6px 14px',
-                        fontSize: 11.5,
-                        fontWeight: 700,
-                        background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                        color: '#ffffff',
-                        border: '1px solid #38bdf8',
-                        borderRadius: 4,
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        boxShadow: '0 2px 8px rgba(2, 132, 199, 0.4)'
-                      }}
-                      title="Open vMix GT Title Designer to build custom animated titles, tickers, and scoreboards"
-                    >
-                      <IconType size={13} />
-                      GT Title Designer
-                    </button>
+                        <span style={{ color: '#f3f7fc', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {idx + 1}. {item.name}
+                        </span>
+                        <button
+                          type="button"
+                          style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}
+                          onClick={() => setPlaylistItems((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))
                   )}
                 </div>
 
-                {gtCustomFilePath && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      background: '#1e3a5f',
-                      border: '1px solid #38bdf8',
-                      padding: '6px 10px',
-                      borderRadius: 4,
-                      fontSize: 11
-                    }}
-                  >
-                    <span style={{ color: '#bae6fd', fontWeight: 600 }}>
-                      Selected File: <strong style={{ color: '#ffffff' }}>{gtCustomFilePath}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setGtCustomFilePath('')}
-                      style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', fontWeight: 700 }}
-                    >
-                      Clear
-                    </button>
-                  </div>
-                )}
-
-                {/* 3-Column Card Grid */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, 1fr)',
-                    gap: 10,
-                    overflowY: 'auto',
-                    maxHeight: 330,
-                    paddingRight: 4,
-                    paddingBottom: 8
-                  }}
-                >
-                  {(() => {
-                    const presetsToFilter = gtSearchQuery.trim()
-                      ? GT_TITLE_PRESETS
-                      : getGtPresetsByCategory(gtCategory)
-                    const q = gtSearchQuery.trim().toLowerCase()
-                    const filtered = q
-                      ? presetsToFilter.filter(
-                          (p) =>
-                            p.name.toLowerCase().includes(q) ||
-                            p.headline.toLowerCase().includes(q) ||
-                            p.category.toLowerCase().includes(q) ||
-                            p.description.toLowerCase().includes(q)
-                        )
-                      : presetsToFilter
-
-                    if (filtered.length === 0) {
-                      if (gtCategory === 'Custom') {
-                        return (
-                          <div
-                            style={{
-                              gridColumn: '1 / -1',
-                              textAlign: 'center',
-                              padding: '36px 16px',
-                              background: '#090d16',
-                              border: '1px dashed #334155',
-                              borderRadius: 6,
-                              color: '#94a3b8'
-                            }}
-                          >
-                            <div style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc', marginBottom: 6 }}>
-                              No Custom Titles Yet
-                            </div>
-                            <p style={{ maxWidth: 440, margin: '0 auto 16px', fontSize: 11.5, lineHeight: 1.5, color: '#94a3b8' }}>
-                              Build personalized lower thirds, ticker crawls, scoreboards, and animated graphics with custom typography, fonts, colors, and images.
-                            </p>
-                            {onOpenGtDesigner && (
-                              <button
-                                type="button"
-                                onClick={onOpenGtDesigner}
-                                className="vmix-dialog-btn"
-                                style={{
-                                  padding: '7px 18px',
-                                  fontSize: 12,
-                                  fontWeight: 700,
-                                  background: '#0284c7',
-                                  color: '#ffffff',
-                                  border: '1px solid #38bdf8',
-                                  borderRadius: 4,
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                Launch GT Title Designer
-                              </button>
-                            )}
-                          </div>
-                        )
-                      }
-                      return (
-                        <div
-                          style={{
-                            gridColumn: '1 / -1',
-                            textAlign: 'center',
-                            padding: '40px 10px',
-                            color: '#64748b',
-                            fontSize: 12
-                          }}
-                        >
-                          No templates found matching &ldquo;{gtSearchQuery}&rdquo; in this category.
-                        </div>
-                      )
-                    }
-
-                    return filtered.map((preset) => (
-                      <GtCardThumbnail
-                        key={preset.id}
-                        preset={preset}
-                        isSelected={selectedGtPresetId === preset.id && !gtCustomFilePath}
-                        onDelete={
-                          preset.category === 'Custom'
-                            ? () => {
-                                if (confirm(`Delete custom title "${preset.name}"?`)) {
-                                  deleteCustomGtTitle(preset.id)
-                                }
-                              }
-                            : undefined
-                        }
-                        onClick={() => {
-                          setGtCustomFilePath('')
-                          setSelectedGtPresetId(preset.id)
-                          setName(preset.name)
-                          setTitleText(preset.headline)
-                          setTitleSubtext(preset.description)
-                          setTitleColour(preset.primaryColor)
-                          setTitleBackground(preset.backgroundColor)
-                        }}
-                        onDoubleClick={() => {
-                          setGtCustomFilePath('')
-                          setSelectedGtPresetId(preset.id)
-                          setName(preset.name)
-                          setTitleText(preset.headline)
-                          setTitleSubtext(preset.description)
-                          setTitleColour(preset.primaryColor)
-                          setTitleBackground(preset.backgroundColor)
-                          handleCreate()
-                        }}
-                      />
-                    ))
-                  })()}
-                </div>
-
-                {/* Live Preset Preview & Quick Settings Bar */}
-                {(() => {
-                  const currentPreset = findGtPreset(selectedGtPresetId)
-                  if (!currentPreset) return null
-                  return (
-                    <div
-                      style={{
-                        background: '#090d16',
-                        border: '1px solid #1e293b',
-                        borderRadius: 4,
-                        padding: '8px 10px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8' }}>
-                          Selected: {currentPreset.name} ({currentPreset.category})
-                        </span>
-                        <span style={{ fontSize: 10, color: '#64748b' }}>
-                          Double-click card to insert instantly
-                        </span>
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 2fr 1fr', gap: 8 }}>
-                        <input
-                          type="text"
-                          value={titleText}
-                          onChange={(e) => setTitleText(e.target.value)}
-                          placeholder="Headline / Text"
-                          style={{ fontSize: 11, padding: '4px 8px' }}
-                        />
-                        <input
-                          type="text"
-                          value={titleSubtext}
-                          onChange={(e) => setTitleSubtext(e.target.value)}
-                          placeholder="Subtitle / Description"
-                          style={{ fontSize: 11, padding: '4px 8px' }}
-                        />
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <input
-                            type="color"
-                            value={titleColour}
-                            onChange={(e) => setTitleColour(e.target.value)}
-                            style={{ width: 28, height: 24, padding: 0, cursor: 'pointer' }}
-                            title="Primary Color"
-                          />
-                          <span style={{ fontSize: 10, color: '#94a3b8' }}>Color</span>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })()}
-              </div>
-            )}
-
-            {selectedKind === 'audio' && (
-              <div className="vmix-form-group">
-                <label>Audio Device</label>
-                <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
-                  <option value="">Default Microphone</option>
-                  {microphones.map((mic) => (
-                    <option key={mic.deviceId} value={mic.deviceId}>
-                      {mic.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-                {selectedKind === 'stream' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="vmix-form-group">
-                  <label>Stream Protocol</label>
-                  <select value={streamType} onChange={(e) => setStreamType(e.target.value as any)}>
-                    <option value="srt">SRT (Secure Reliable Transport)</option>
-                    <option value="rtsp">RTSP (Real Time Streaming Protocol)</option>
-                    <option value="rtmp">RTMP (Real Time Messaging Protocol)</option>
-                    <option value="udp">UDP Transport Stream</option>
-                  </select>
-                </div>
-
-                <div className="vmix-form-group">
-                  <label>Stream URL / Host</label>
-                  <input
-                    type="text"
-                    value={streamUrl}
-                    onChange={(e) => setStreamUrl(e.target.value)}
-                    placeholder="srt://127.0.0.1:9000 or rtsp://192.168.1.100:554/live"
-                  />
-                </div>
-
-                {streamType === 'srt' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-                    <div className="vmix-form-group">
-                      <label>SRT Mode</label>
-                      <select value={srtMode} onChange={(e) => setSrtMode(e.target.value as any)}>
-                        <option value="caller">Caller (Connect to remote listener)</option>
-                        <option value="listener">Listener (Wait for incoming SRT)</option>
-                        <option value="rendezvous">Rendezvous (Peer to peer)</option>
-                      </select>
-                    </div>
-                    <div className="vmix-form-group">
-                      <label>Port</label>
-                      <input
-                        type="number"
-                        min={1024}
-                        max={65535}
-                        value={srtPort}
-                        onChange={(e) => setSrtPort(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="vmix-form-group">
-                      <label>Latency (ms)</label>
-                      <input
-                        type="number"
-                        min={20}
-                        max={8000}
-                        value={srtLatency}
-                        onChange={(e) => setSrtLatency(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="vmix-form-group" style={{ gridColumn: 'span 3' }}>
-                      <label>Passphrase (Optional Encryption)</label>
-                      <input
-                        type="password"
-                        value={srtPassphrase}
-                        onChange={(e) => setSrtPassphrase(e.target.value)}
-                        placeholder="Leave blank for unencrypted stream"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', marginTop: 4 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', marginTop: 8 }}>
                   <input
                     type="checkbox"
-                    checked={streamLowLatency}
-                    onChange={(e) => setStreamLowLatency(e.target.checked)}
+                    checked={playlistAutoAdvance}
+                    onChange={(e) => setPlaylistAutoAdvance(e.target.checked)}
                   />
-                  <span>Low Latency Mode (Sub-second broadcast synchronization)</span>
+                  Auto-Advance to next clip on completion
                 </label>
               </div>
             )}
 
-            {selectedKind === 'videodelay' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="vmix-form-group">
-                  <label>Buffer Duration (Seconds)</label>
-                  <select value={delayDuration} onChange={(e) => setDelayDuration(Number(e.target.value))}>
-                    <option value={5}>5 Seconds (Quick Replay)</option>
-                    <option value={10}>10 Seconds (Standard Action)</option>
-                    <option value={15}>15 Seconds (Long Play)</option>
-                    <option value={30}>30 Seconds (Extended)</option>
-                    <option value={60}>60 Seconds (Full Minute Buffer)</option>
+            {activeCategoryId === 'colour' && (
+              <>
+                <div className="om-form-group">
+                  <label className="om-form-label">Generator Mode</label>
+                  <select
+                    className="om-form-select"
+                    value={colourPattern}
+                    onChange={(e) => setColourPattern(e.target.value as any)}
+                  >
+                    <option value="solid">Solid Color Matte</option>
+                    <option value="bars">SMPTE Broadcast Color Bars</option>
+                    <option value="grid">Alignment & Safe Area Grid</option>
+                    <option value="gradient">Color Gradient (Dual-Tone)</option>
                   </select>
                 </div>
 
-                <div className="vmix-form-group">
-                  <label>Playback Speed</label>
-                  <select value={delaySpeed} onChange={(e) => setDelaySpeed(Number(e.target.value))}>
-                    <option value={100}>100% (Real Time)</option>
-                    <option value={75}>75% Slow Motion</option>
-                    <option value={50}>50% Slow Motion</option>
-                    <option value={25}>25% Ultra Slow Motion</option>
-                  </select>
-                </div>
+                {colourPattern === 'solid' && (
+                  <div className="om-form-row">
+                    <div className="om-form-group">
+                      <label className="om-form-label">Color Swatch</label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input
+                          type="color"
+                          style={{ width: 44, height: 36, padding: 0, border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                          value={colour}
+                          onChange={(e) => setColour(e.target.value)}
+                        />
+                        <input
+                          type="text"
+                          className="om-form-input"
+                          style={{ flex: 1 }}
+                          value={colour}
+                          onChange={(e) => setColour(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-                <div className="vmix-form-group">
-                  <label>Save Clip Length (Seconds)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={60}
-                    value={delaySaveSeconds}
-                    onChange={(e) => setDelaySaveSeconds(Number(e.target.value))}
-                  />
-                  <span style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
-                    Pressing save or mark in/out saves a clip of this duration to the events list.
-                  </span>
-                </div>
-              </div>
+                {colourPattern === 'gradient' && (
+                  <>
+                    <div className="om-form-row">
+                      <div className="om-form-group">
+                        <label className="om-form-label">Start Color</label>
+                        <input
+                          type="color"
+                          style={{ width: '100%', height: 36, padding: 0, border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                          value={colour}
+                          onChange={(e) => setColour(e.target.value)}
+                        />
+                      </div>
+                      <div className="om-form-group">
+                        <label className="om-form-label">End Color</label>
+                        <input
+                          type="color"
+                          style={{ width: '100%', height: 36, padding: 0, border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                          value={gradientColor2}
+                          onChange={(e) => setGradientColor2(e.target.value)}
+                        />
+                      </div>
+                      <div className="om-form-group">
+                        <label className="om-form-label">Gradient Type</label>
+                        <select
+                          className="om-form-select"
+                          value={gradientType}
+                          onChange={(e) => setGradientType(e.target.value as any)}
+                        >
+                          <option value="linear-h">Linear Horizontal</option>
+                          <option value="linear-v">Linear Vertical</option>
+                          <option value="radial">Radial Center</option>
+                        </select>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </>
             )}
 
-            {selectedKind === 'virtualset' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="vmix-form-group">
-                  <label>Virtual Set Preset</label>
-                  <select value={virtualSetPreset} onChange={(e) => setVirtualSetPreset(e.target.value)}>
-                    <option value="Studio 1 — Newsroom">Studio 1 — Newsroom (High-tech curved screens)</option>
-                    <option value="Studio 2 — Talk Show">Studio 2 — Talk Show (Warm lounge with city backdrop)</option>
-                    <option value="Studio 3 — Modern Loft">Studio 3 — Modern Loft (Brick interior with monitor wall)</option>
-                    <option value="Studio 4 — Tech Stage">Studio 4 — Tech Stage (Keynote presentation podium)</option>
-                  </select>
-                </div>
-
-                <div className="vmix-form-group">
-                  <label>Starting Camera Angle</label>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    {(['A', 'B', 'C', 'D'] as const).map(angle => (
+            {activeCategoryId === 'title' && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8 }}>
+                  <div className="om-pill-tabs" style={{ overflowX: 'auto', flexWrap: 'wrap', margin: 0 }}>
+                    {GT_CATEGORIES.map((cat) => (
                       <button
-                        key={angle}
+                        key={cat}
                         type="button"
-                        onClick={() => setVirtualSetAngle(angle)}
-                        style={{
-                          flex: 1,
-                          padding: '6px 12px',
-                          borderRadius: 3,
-                          background: virtualSetAngle === angle ? '#0284c7' : '#1e293b',
-                          border: virtualSetAngle === angle ? '1px solid #38bdf8' : '1px solid #334155',
-                          color: virtualSetAngle === angle ? '#fff' : '#94a3b8',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
+                        className={`om-pill-tab ${selectedGtCategory === cat ? 'active' : ''}`}
+                        onClick={() => setSelectedGtCategory(cat)}
                       >
-                        Angle {angle} {angle === 'A' ? '(Wide)' : angle === 'B' ? '(Medium)' : angle === 'C' ? '(Close)' : '(Screen)'}
+                        {cat}
                       </button>
                     ))}
                   </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="vmix-form-group">
-                    <label>Talent Input (Chroma Key)</label>
-                    <select value={virtualSetTalentInput} onChange={(e) => setVirtualSetTalentInput(e.target.value)}>
-                      <option value="">None</option>
-                      {state.inputs.map(i => (
-                        <option key={i.id} value={i.id}>{i.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="vmix-form-group">
-                    <label>Screen / Graphic Input</label>
-                    <select value={virtualSetScreenInput} onChange={(e) => setVirtualSetScreenInput(e.target.value)}>
-                      <option value="">None</option>
-                      {state.inputs.map(i => (
-                        <option key={i.id} value={i.id}>{i.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {selectedKind === 'call' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ background: '#0a0f1d', border: '1px solid #1e293b', borderRadius: 4, padding: '10px 14px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: 700, color: '#38bdf8' }}>Remote Guest Credentials</span>
-                    <span style={{ fontSize: 10, color: '#10b981' }}>● Ready to connect</span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                    <span style={{ color: '#94a3b8', fontSize: 11 }}>Call Password:</span>
-                    <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: 13, color: '#4ade80', background: '#062817', padding: '2px 8px', borderRadius: 3, border: '1px solid #16a34a' }}>
-                      {callPassword}
-                    </span>
+                  {onOpenGtDesigner && (
                     <button
                       type="button"
-                      onClick={() => setCallPassword(Math.floor(10000000 + Math.random() * 90000000).toString())}
-                      style={{ padding: '2px 8px', fontSize: 10, background: '#1e293b', border: '1px solid #334155', color: '#cbd5e1', borderRadius: 3, cursor: 'pointer' }}
+                      className="om-btn-secondary"
+                      style={{ height: 28, fontSize: 11, padding: '0 10px', whiteSpace: 'nowrap' }}
+                      onClick={onOpenGtDesigner}
                     >
-                      Regenerate
+                      GT Designer...
                     </button>
+                  )}
+                </div>
+
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Title Template</label>
+                    <select
+                      className="om-form-select"
+                      value={selectedGtPresetId}
+                      onChange={(e) => setSelectedGtPresetId(e.target.value)}
+                    >
+                      <option value="title-2-action-red">Action Red (Modern Lower Third)</option>
+                      <option value="title-3-clean-blue">Clean Blue (Corporate Broadcast)</option>
+                      <option value="title-4-breaking-news">Breaking News Banner</option>
+                      <option value="title-5-church-welcome">Church & Worship Welcome</option>
+                      <option value="title-6-sports-scoreboard">Sports Scoreboard</option>
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Auto-Assign Overlay</label>
+                    <select
+                      className="om-form-select"
+                      value={gtOverlayNumber ?? ''}
+                      onChange={(e) => setGtOverlayNumber(e.target.value ? Number(e.target.value) : null)}
+                    >
+                      <option value="">None (Manual Trigger)</option>
+                      <option value={1}>Overlay 1</option>
+                      <option value={2}>Overlay 2</option>
+                      <option value={3}>Overlay 3</option>
+                      <option value={4}>Overlay 4</option>
+                    </select>
                   </div>
                 </div>
 
-                <div className="vmix-form-group">
-                  <label>Guest Name / Title</label>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Headline Text</label>
+                    <input
+                      type="text"
+                      className="om-form-input"
+                      value={titleText}
+                      onChange={(e) => setTitleText(e.target.value)}
+                    />
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Description / Subtext</label>
+                    <input
+                      type="text"
+                      className="om-form-input"
+                      value={titleSubtext}
+                      onChange={(e) => setTitleSubtext(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Text Color</label>
+                    <input
+                      type="color"
+                      style={{ width: '100%', height: 36, border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                      value={titleColour}
+                      onChange={(e) => setTitleColour(e.target.value)}
+                    />
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Background Color</label>
+                    <input
+                      type="color"
+                      style={{ width: '100%', height: 36, border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                      value={titleBackground}
+                      onChange={(e) => setTitleBackground(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeCategoryId === 'browser' && (
+              <>
+                <div className="om-form-group">
+                  <label className="om-form-label">Website URL</label>
                   <input
                     type="text"
-                    value={callGuestName}
-                    onChange={(e) => setCallGuestName(e.target.value)}
-                    placeholder="e.g. John Doe (Correspondent)"
+                    className="om-form-input"
+                    placeholder="https://openmix.live or http://localhost:8088"
+                    value={browserUrl}
+                    onChange={(e) => setBrowserUrl(e.target.value)}
                   />
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="vmix-form-group">
-                    <label>Return Video (What Guest Sees)</label>
-                    <select value={callReturnVideo} onChange={(e) => setCallReturnVideo(e.target.value)}>
-                      <option value="Output 1 (Program)">Output 1 (Program Clean)</option>
-                      <option value="Preview">Preview Monitor</option>
-                      <option value="Output 2">Output 2</option>
-                    </select>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Width (px)</label>
+                    <input
+                      type="number"
+                      className="om-form-input"
+                      value={browserWidth}
+                      onChange={(e) => setBrowserWidth(Number(e.target.value))}
+                    />
                   </div>
-
-                  <div className="vmix-form-group">
-                    <label>Return Audio (Mix-Minus)</label>
-                    <select value={callReturnAudio} onChange={(e) => setCallReturnAudio(e.target.value)}>
-                      <option value="Master (Mix-Minus)">Master (Auto Mix-Minus)</option>
-                      <option value="Headphones">Headphones</option>
-                      <option value="Bus A">Bus A</option>
-                    </select>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Height (px)</label>
+                    <input
+                      type="number"
+                      className="om-form-input"
+                      value={browserHeight}
+                      onChange={(e) => setBrowserHeight(Number(e.target.value))}
+                    />
                   </div>
                 </div>
 
-                <div className="vmix-form-group">
-                  <label>Bandwidth Preset</label>
-                  <select value={callBandwidth} onChange={(e) => setCallBandwidth(e.target.value)}>
-                    <option value="Medium (2.5 Mbps)">Medium / 1080p 30fps (2.5 Mbps)</option>
-                    <option value="High (4.5 Mbps)">High / 1080p 60fps (4.5 Mbps)</option>
-                    <option value="Low (1.2 Mbps)">Low / 720p 30fps (1.2 Mbps)</option>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={browserTransparent}
+                    onChange={(e) => setBrowserTransparent(e.target.checked)}
+                  />
+                  Transparent Background (for Web Overlays & Graphics)
+                </label>
+              </>
+            )}
+
+            {activeCategoryId === 'audio' && (
+              <>
+                <div className="om-form-group">
+                  <label className="om-form-label">Microphone / USB Interface</label>
+                  <select
+                    className="om-form-select"
+                    value={audioDeviceId}
+                    onChange={(e) => setAudioDeviceId(e.target.value)}
+                  >
+                    {devices
+                      .filter((d) => d.kind === 'audioinput')
+                      .map((d) => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.label || `Microphone (${d.deviceId.slice(0, 8)})`}
+                        </option>
+                      ))}
+                    {devices.filter((d) => d.kind === 'audioinput').length === 0 && (
+                      <option value="">No audio interfaces detected</option>
+                    )}
                   </select>
                 </div>
-              </div>
-            )}
 
-            {selectedKind === 'photos' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="vmix-form-group">
-                  <label>Photos Folder</label>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      type="text"
-                      value={photosFolderPath}
-                      onChange={(e) => setPhotosFolderPath(e.target.value)}
-                      placeholder="C:\Photos\SlideShow"
-                      style={{ flex: 1 }}
-                    />
-                    <button
-                      type="button"
-                      className="vmix-btn-browse"
-                      onClick={async () => {
-                        if (window.openmix?.pickDirectory) {
-                          const res = await window.openmix.pickDirectory({
-                            title: 'Select SlideShow Folder',
-                            defaultPath: photosFolderPath || ''
-                          })
-                          if (res) setPhotosFolderPath(res)
-                        } else {
-                          const custom = window.prompt('Enter SlideShow Folder:', photosFolderPath)
-                          if (custom) setPhotosFolderPath(custom)
-                        }
-                      }}
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Channel Routing</label>
+                    <select
+                      className="om-form-select"
+                      value={audioInputChannels}
+                      onChange={(e) => setAudioInputChannels(e.target.value as any)}
                     >
-                      Browse...
-                    </button>
+                      <option value="stereo">Stereo (Left & Right)</option>
+                      <option value="mono-left">Mono (Left Channel 1 to Both)</option>
+                      <option value="mono-right">Mono (Right Channel 2 to Both)</option>
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">
+                      <span>Gain Level</span>
+                      <span className="om-form-label-hint">{audioInputGain > 0 ? `+${audioInputGain}` : audioInputGain} dB</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={-24}
+                      max={12}
+                      value={audioInputGain}
+                      onChange={(e) => setAudioInputGain(Number(e.target.value))}
+                    />
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="vmix-form-group">
-                    <label>Slide Interval (Seconds)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={3600}
-                      value={photosInterval}
-                      onChange={(e) => setPhotosInterval(Number(e.target.value))}
-                    />
-                  </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', marginTop: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={audioInputMute}
+                    onChange={(e) => setAudioInputMute(e.target.checked)}
+                  />
+                  <span>Mute on Add</span>
+                </label>
+              </>
+            )}
 
-                  <div className="vmix-form-group">
-                    <label>Transition Effect</label>
-                    <select value={photosTransition} onChange={(e) => setPhotosTransition(e.target.value)}>
-                      <option value="fade">Fade</option>
-                      <option value="cut">Cut</option>
-                      <option value="zoom">Zoom</option>
-                      <option value="wipe">Wipe</option>
-                      <option value="slide">Slide</option>
+            {activeCategoryId === 'countdown' && (
+              <>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Timer Mode</label>
+                    <select
+                      className="om-form-select"
+                      value={countdownMode}
+                      onChange={(e) => setCountdownMode(e.target.value as any)}
+                    >
+                      <option value="countdown">Countdown to Zero</option>
+                      <option value="countup">Count Up (Stopwatch)</option>
+                      <option value="time">Time of Day Clock</option>
+                    </select>
+                  </div>
+                  <div className="om-form-group">
+                    <label className="om-form-label">Completion Action</label>
+                    <select
+                      className="om-form-select"
+                      value={countdownOnComplete}
+                      onChange={(e) => setCountdownOnComplete(e.target.value as any)}
+                    >
+                      <option value="stop">Stop Timer at 00:00</option>
+                      <option value="loop">Loop Countdown</option>
+                      <option value="ftb">Fade to Black (FTB)</option>
                     </select>
                   </div>
                 </div>
-              </div>
-            )}
 
-            {selectedKind === 'countdown' && (
-                  <div className="vmix-form-group">
-                    <label>Minutes</label>
+                <div className="om-form-row">
+                  <div className="om-form-group">
+                    <label className="om-form-label">Minutes</label>
                     <input
                       type="number"
-                      min={1}
-                      max={120}
+                      className="om-form-input"
+                      min={0}
+                      max={180}
                       value={countdownMinutes}
                       onChange={(e) => setCountdownMinutes(Number(e.target.value))}
                     />
                   </div>
-                )}
+                  <div className="om-form-group">
+                    <label className="om-form-label">Seconds</label>
+                    <input
+                      type="number"
+                      className="om-form-input"
+                      min={0}
+                      max={59}
+                      value={countdownSeconds}
+                      onChange={(e) => setCountdownSeconds(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                <div className="om-form-group">
+                  <label className="om-form-label">Headline Banner Text</label>
+                  <input
+                    type="text"
+                    className="om-form-input"
+                    value={countdownTitle}
+                    onChange={(e) => setCountdownTitle(e.target.value)}
+                  />
+                </div>
               </>
             )}
+
+            {/* Validation Message Banner */}
+            {!validation.valid && (
+              <div
+                style={{
+                  background: 'rgba(239, 68, 68, 0.12)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  borderRadius: 8,
+                  padding: '10px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  fontSize: 12,
+                  color: '#f87171'
+                }}
+              >
+                <IconAlert size={16} />
+                <span>{validation.errors[0]}</span>
+              </div>
+            )}
+
+            {toastMessage && (
+              <div
+                style={{
+                  background: 'rgba(34, 197, 94, 0.15)',
+                  border: '1px solid rgba(34, 197, 94, 0.4)',
+                  borderRadius: 8,
+                  padding: '10px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  fontSize: 12,
+                  color: '#4ade80'
+                }}
+              >
+                <IconCheck size={16} />
+                <span>{toastMessage}</span>
+              </div>
+            )}
+          </div>
+
+          {/* ------------------------------------------------------------ REGION 3: PREVIEW */}
+          <div className="om-region-preview">
+            <div className="om-preview-header">
+              <span className="om-preview-label">Live Source Preview</span>
+              <span className={`om-preview-status-pill ${validation.valid ? 'ready' : 'warning'}`}>
+                <span className="om-preview-status-dot" />
+                {validation.valid ? 'Ready' : 'Incomplete'}
+              </span>
+            </div>
+
+            {/* 16:9 Live Preview Monitor */}
+            <div className="om-preview-monitor-frame">
+              {activeCategoryId === 'camera' && (
+                <video
+                  ref={cameraVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="om-preview-video-el"
+                />
+              )}
+
+              {activeCategoryId === 'colour' && (
+                <canvas
+                  ref={colourCanvasRef}
+                  width={320}
+                  height={180}
+                  style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
+                />
+              )}
+
+              {activeCategoryId === 'title' && (
+                <canvas
+                  ref={gtCanvasRef}
+                  width={320}
+                  height={180}
+                  style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
+                />
+              )}
+
+              {activeCategoryId === 'countdown' && (
+                <canvas
+                  ref={countdownCanvasRef}
+                  width={320}
+                  height={180}
+                  style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
+                />
+              )}
+
+              {activeCategoryId === 'multiview' && (
+                <canvas
+                  ref={mvCanvasRef}
+                  width={320}
+                  height={180}
+                  style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
+                />
+              )}
+
+              {activeCategoryId === 'video' && filePath && (
+                <video
+                  src={toFileUrl(filePath)}
+                  autoPlay
+                  muted
+                  loop
+                  className="om-preview-video-el"
+                />
+              )}
+
+              {activeCategoryId === 'image' && filePath && (
+                <img
+                  src={toFileUrl(filePath)}
+                  alt="Preview"
+                  className="om-preview-video-el"
+                  style={{ objectFit: imageSizingMode }}
+                />
+              )}
+
+              {activeCategoryId === 'bible' && (
+                <div
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    padding: 16,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    background:
+                      bibleTheme === 'sanctuary'
+                        ? 'linear-gradient(135deg, #0f172a 0%, #0369a1 100%)'
+                        : bibleTheme === 'warm-gold'
+                          ? 'linear-gradient(135deg, #451a03 0%, #b45309 100%)'
+                          : '#0a0a0a',
+                    color: '#ffffff',
+                    textAlign: 'center'
+                  }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6, color: '#38bdf8' }}>
+                    {bibleBook} {bibleChapter}:{bibleVerse} [{bibleTranslation}]
+                  </div>
+                  <div style={{ fontSize: 11, lineHeight: 1.4, opacity: 0.95 }}>
+                    "{getVerseText(bibleBook, bibleChapter, bibleVerse, bibleTranslation) || 'In the beginning was the Word...'}"
+                  </div>
+                </div>
+              )}
+
+              {activeCategoryId === 'song' && (
+                <div
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    padding: 16,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    background:
+                      songTheme === 'sanctuary'
+                        ? 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%)'
+                        : songTheme === 'warm-gold'
+                          ? 'linear-gradient(135deg, #451a03 0%, #78350f 100%)'
+                          : '#0a0a0a',
+                    color: '#ffffff',
+                    textAlign: 'center'
+                  }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8, color: '#38bdf8' }}>
+                    {songTitle.toUpperCase()}
+                  </div>
+                  <div style={{ fontSize: 11, lineHeight: 1.4, whiteSpace: 'pre-line', opacity: 0.9 }}>
+                    {songLyricsText.split(/\n---+\n|\n\n\n+/)[0] || 'Amazing grace! How sweet the sound'}
+                  </div>
+                </div>
+              )}
+
+              {activeCategoryId === 'audio' || activeCategoryId === 'audio-file' ? (
+                <div
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 24,
+                    gap: 12
+                  }}
+                >
+                  <IconMic size={32} color="#06b6f0" />
+                  <div style={{ width: '80%' }}>
+                    <div style={{ fontSize: 10, color: '#94a3b8', marginBottom: 4, display: 'flex', justifyContent: 'space-between' }}>
+                      <span>STEREO L/R</span>
+                      <span>-12 dB</span>
+                    </div>
+                    <div className="om-audio-meter-bar-track">
+                      <div className="om-audio-meter-bar-fill" style={{ width: '68%' }} />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Placeholder when no live preview element is active */}
+              {activeCategoryId !== 'camera' &&
+                activeCategoryId !== 'colour' &&
+                activeCategoryId !== 'title' &&
+                activeCategoryId !== 'countdown' &&
+                activeCategoryId !== 'multiview' &&
+                activeCategoryId !== 'bible' &&
+                activeCategoryId !== 'song' &&
+                activeCategoryId !== 'audio' &&
+                activeCategoryId !== 'audio-file' &&
+                !(activeCategoryId === 'video' && filePath) &&
+                !(activeCategoryId === 'image' && filePath) && (
+                  <div className="om-preview-placeholder">
+                    <IconMonitor size={36} />
+                    <span className="om-preview-placeholder-text">
+                      {activeMeta.label}
+                    </span>
+                    <span style={{ fontSize: 10, color: '#64748b' }}>
+                      {validation.valid ? 'Ready to insert into production engine' : 'Complete required options to preview'}
+                    </span>
+                  </div>
+                )}
+            </div>
+
+            {/* Metadata Card */}
+            <div className="om-preview-metadata-card">
+              <div className="om-meta-row">
+                <span className="om-meta-key">Source Type</span>
+                <span className="om-meta-val">{activeMeta.label}</span>
+              </div>
+              <div className="om-meta-row">
+                <span className="om-meta-key">Resolution</span>
+                <span className="om-meta-val">
+                  {activeCategoryId === 'camera'
+                    ? cameraResolution
+                    : activeCategoryId === 'browser'
+                      ? `${browserWidth}×${browserHeight}`
+                      : '1920 × 1080 (16:9)'}
+                </span>
+              </div>
+              <div className="om-meta-row">
+                <span className="om-meta-key">Framerate</span>
+                <span className="om-meta-val">{activeCategoryId === 'camera' ? cameraFrameRate : '60.00 FPS'}</span>
+              </div>
+              <div className="om-meta-row">
+                <span className="om-meta-key">Pipeline</span>
+                <span className="om-meta-val">{activeMeta.badge || 'WebGL2'}</span>
+              </div>
+            </div>
           </div>
         </div>
-    </DraggableModalWindow>
+
+        {/* ============================================================== FOOTER */}
+        <div className="om-input-footer">
+          <div className="om-footer-left">
+            <button
+              type="button"
+              className="om-btn om-btn-secondary"
+              onClick={() => {
+                setName('')
+                setFilePath('')
+                setStreamUrl('')
+              }}
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              className="om-btn om-btn-secondary"
+              onClick={handleSavePreset}
+              title="Save current configuration as a reusable preset"
+            >
+              Save as Preset
+            </button>
+          </div>
+
+          <div className="om-footer-right">
+            <button
+              type="button"
+              className="om-btn om-btn-secondary"
+              onClick={onClose}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="om-btn om-btn-primary"
+              disabled={!validation.valid}
+              onClick={handleAddInput}
+              title={validation.valid ? 'Add this input to OpenMix (Enter)' : validation.errors[0]}
+            >
+              Add Input
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   )
 }
