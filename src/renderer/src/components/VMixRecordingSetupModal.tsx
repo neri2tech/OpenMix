@@ -507,7 +507,7 @@ export function VMixRecordingSetupModal({
                       type="button"
                       className="vmix-btn-browse"
                       onClick={() => {
-                        const safe = defaultRecordingsDir || 'C:\\OpenMix\\Recordings'
+                        const safe = 'C:\\OpenMix\\Recordings'
                         setOutputPath(safe)
                         setPathValidation({ ok: true, dir: safe })
                         void window.openmix.setRecordingsDir?.(safe).catch(() => undefined)
@@ -545,11 +545,11 @@ export function VMixRecordingSetupModal({
                     <div style={{ marginTop: 6, opacity: 0.9 }}>
                       On Windows, the most common cause is Controlled Folder Access (Ransomware Protection) blocking external tools from writing into protected user profile folders. Click below to switch to the safe OpenMix recordings folder.
                     </div>
-                    <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+                    <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         onClick={() => {
-                          const safe = defaultRecordingsDir || 'C:\\OpenMix\\Recordings'
+                          const safe = 'C:\\OpenMix\\Recordings'
                           setOutputPath(safe)
                           setPathValidation({ ok: true, dir: safe })
                           void window.openmix.setRecordingsDir?.(safe).catch(() => undefined)
@@ -565,7 +565,7 @@ export function VMixRecordingSetupModal({
                           cursor: 'pointer'
                         }}
                       >
-                        ✓ Use Safe Default Folder ({defaultRecordingsDir || 'C:\\OpenMix\\Recordings'})
+                        ✓ Use Safe Folder (C:\OpenMix\Recordings)
                       </button>
                       <button
                         type="button"
