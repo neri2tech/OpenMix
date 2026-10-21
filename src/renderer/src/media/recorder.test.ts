@@ -55,13 +55,23 @@ afterEach(() => {
 })
 
 describe('planRecorder', () => {
-  it('prefers H.264 in WebM so ffmpeg can remux instead of re-encoding', () => {
-    const plan = planRecorder((type) => type.includes('h264'))
-    expect(plan.mimeType).toBe('video/webm;codecs=h264,opus')
-    expect(plan.videoIsH264).toBe(true)
+  it('prefers VP8 + Opus, the combination that measurably carries audio', () => {
+    // Regression: H.264 in WebM used to be preferred "so ffmpeg can remux". It is
+    // reported as supported and the recorder runs, but the audio it produces is
+    // silent — decoding the recorded blob gives a peak of 0 against 0.22 for
+    // VP8/Opus on the same signal — so every recording and stream came out mute.
+    const plan = planRecorder((type) => type.includes('h264') || type.includes('vp8'))
+    expect(plan.mimeType).toBe('video/webm;codecs=vp8,opus')
+    expect(plan.videoIsH264).toBe(false)
   })
 
-  it('falls back to VP9 when H.264 is unsupported', () => {
+  it('never asks for H.264 in WebM, whatever the build claims to support', () => {
+    const plan = planRecorder(() => true)
+    expect(plan.mimeType).not.toContain('h264')
+    expect(plan.videoIsH264).toBe(false)
+  })
+
+  it('falls back to VP9 when VP8 is unsupported', () => {
     const plan = planRecorder((type) => type.includes('vp9'))
     expect(plan.mimeType).toBe('video/webm;codecs=vp9,opus')
     expect(plan.videoIsH264).toBe(false)

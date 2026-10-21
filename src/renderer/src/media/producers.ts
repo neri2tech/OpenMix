@@ -7,7 +7,9 @@
  */
 
 import type { InputDefinition, TitlePayload, TitleTemplateBindings } from '@shared/types'
+import type { MediaPreparation } from '@shared/media'
 import { createSourceBase, markDirty, type VideoSource } from '../gl/sources'
+import { notify } from '../components/VMixNotificationToast'
 import { findPresetTemplate } from './titleTemplates'
 import { findGtPreset } from './gtTitlePresets'
 import { computeRuntimeState, renderTitleTemplate } from './renderTitleTemplate'
@@ -21,6 +23,76 @@ function createVideoElement(): HTMLVideoElement {
   element.muted = true
   element.playsInline = true
   return element
+}
+
+/**
+ * Report every frame the media pipeline presents for an element.
+ *
+ * A compositor re-uploads a source's texture only when the source reports a new
+ * frame, so whatever drives that report *is* the picture's frame rate. An element
+ * whose frames are never reported is drawn once — the frame that happened to be
+ * current when it was handed over — and then sits frozen on every monitor while
+ * its sound and its media clock carry on.
+ *
+ * `requestVideoFrameCallback` is the exact signal: it fires once per presented
+ * frame. The timer is the fallback for builds that lack it, as before.
+ *
+ * The returned disposer is load-bearing: an element left being watched keeps a
+ * 1080p texture being re-uploaded for an input that is no longer open.
+ */
+function followElementFrames(element: HTMLVideoElement, onFrame: () => void): () => void {
+  if (typeof element.requestVideoFrameCallback !== 'function') {
+    // Older Chromium: poll on a timer instead of the media clock.
+    const timer = window.setInterval(onFrame, 1000 / 30)
+    return () => window.clearInterval(timer)
+  }
+
+  let stopped = false
+  /** Bumped when the element's resource changes, to retire the older request. */
+  let generation = 0
+
+  const arm = (): void => {
+    if (stopped) return
+    const mine = generation
+    element.requestVideoFrameCallback(() => {
+      // The resource was replaced while this request was outstanding, so the
+      // pipeline that owns it is gone and the new one has its own request. The
+      // frame it refers to was already reported by `restart`.
+      if (stopped || mine !== generation) return
+      onFrame()
+      arm()
+    })
+  }
+
+  /**
+   * A new resource starts a fresh media pipeline, and a request registered
+   * against the previous one never runs again. The silent-audio repair swaps
+   * `src` on the very same element, so without this the picture would stall on
+   * the last frame uploaded before the swap.
+   */
+  const restart = (): void => {
+    if (stopped) return
+    generation += 1
+    onFrame()
+    arm()
+  }
+
+  element.addEventListener('loadeddata', restart)
+  element.addEventListener('canplay', restart)
+  element.addEventListener('seeked', restart)
+  element.addEventListener('timeupdate', restart)
+  arm()
+  if (element.readyState >= 2) {
+    restart()
+  }
+
+  return () => {
+    stopped = true
+    element.removeEventListener('loadeddata', restart)
+    element.removeEventListener('canplay', restart)
+    element.removeEventListener('seeked', restart)
+    element.removeEventListener('timeupdate', restart)
+  }
 }
 
 /**
@@ -64,20 +136,15 @@ function liveVideoSource(
   element.addEventListener('loadedmetadata', sync)
   element.addEventListener('resize', sync)
 
-  if (typeof element.requestVideoFrameCallback === 'function') {
-    const onFrame = (): void => {
-      sync()
-      element.requestVideoFrameCallback(onFrame)
-    }
-    element.requestVideoFrameCallback(onFrame)
-  } else {
-    // Fallback for older Chromium: poll on a timer instead of the media clock.
-    const timer = window.setInterval(sync, 1000 / 30)
-    const dispose = source.dispose
-    source.dispose = () => {
-      window.clearInterval(timer)
-      dispose()
-    }
+  // A live element produces frames continuously and every one of them has to be
+  // reported, or the compositor draws the first frame it ever saw, forever.
+  const stopFrames = followElementFrames(element, sync)
+  const disposeSource = source.dispose
+  source.dispose = () => {
+    element.removeEventListener('loadedmetadata', sync)
+    element.removeEventListener('resize', sync)
+    stopFrames()
+    disposeSource()
   }
   return source
 }
@@ -210,88 +277,526 @@ export async function createScreenSource(input: InputDefinition): Promise<VideoS
 
 /* ------------------------------------------------------------------ files */
 
-export async function createFileSource(input: InputDefinition): Promise<VideoSource> {
-  const path = input.source.filePath
-  if (!path) throw new Error('No media file is set for this input.')
+/**
+ * Files are prepared by the main process before they are played.
+ *
+ * The renderer can only decode what Chromium can, which for a long time meant
+ * MP4/WebM with H.264 or VP9 and nothing else — and a file whose audio track had
+ * no decoder played as silent picture instead of failing. Every file now goes
+ * through `prepareMedia`, which probes it, converts it when necessary
+ * (src/main/mediaFormat.ts) and serves it from the loopback media server.
+ *
+ * The element is created once per input and kept for the life of the input: it
+ * carries both the picture and the audio tap the mixer uses, and a
+ * MediaElementAudioSourceNode cannot be re-created for the same element, so
+ * replacing it mid-flight would silently unroute the sound.
+ */
 
-  const element = createVideoElement()
-  element.muted = true
-  element.loop = input.loop
-  element.src = toFileUrl(path)
+interface PreparedAttempt {
+  ok: true
+  preparation: MediaPreparation
+  element: HTMLVideoElement
+}
 
-  await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      cleanup()
-      reject(new Error('Timed out waiting for the media file to become readable.'))
-    }, 15000)
+interface FailedAttempt {
+  ok: false
+  error: string
+  /** This attempt already ran a conversion, so retrying would repeat it. */
+  converted: boolean
+}
+
+type PlaybackAttempt = PreparedAttempt | FailedAttempt
+
+/** Drawn on the monitors and the input card while a file is being prepared. */
+interface PreparingSurface {
+  canvas: HTMLCanvasElement
+  /** Lets each progress step mark the source dirty, so the card actually updates. */
+  attach(source: VideoSource): void
+  paint(headline: string, progress: number): void
+  fail(message: string): void
+}
+
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0))
+}
+
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path
+}
+
+function ellipsize(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`
+}
+
+/**
+ * A 1080p status card. It exists because preparing a long file takes time: the
+ * input has to show something meaningful — which file, what is happening, how
+ * far along — rather than black, from the moment it is registered.
+ */
+function createPreparingSurface(title: string): PreparingSurface {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1920
+  canvas.height = 1080
+  let source: VideoSource | null = null
+  let failed: string | null = null
+
+  const draw = (headline: string, progress: number): void => {
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const gradient = ctx.createLinearGradient(0, 0, canvas.width, canvas.height)
+    gradient.addColorStop(0, '#0c131d')
+    gradient.addColorStop(1, '#131e2e')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = failed ? '#f87171' : '#38bdf8'
+    ctx.font = '700 32px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(failed ? 'MEDIA COULD NOT BE PREPARED' : 'PREPARING MEDIA', 960, 400)
+
+    ctx.fillStyle = '#e2e8f0'
+    ctx.font = '600 60px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(ellipsize(title, 44), 960, 490)
+
+    ctx.fillStyle = failed ? '#fecaca' : '#94a3b8'
+    ctx.font = '500 30px "Segoe UI", system-ui, sans-serif'
+    ctx.fillText(ellipsize(failed ?? headline, 72), 960, 566)
+
+    if (!failed) {
+      const barWidth = 900
+      const barHeight = 18
+      const x = (canvas.width - barWidth) / 2
+      const y = 650
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.25)'
+      roundRect(ctx, x, y, barWidth, barHeight, barHeight / 2)
+      ctx.fill()
+      ctx.fillStyle = '#38bdf8'
+      roundRect(ctx, x, y, Math.max(6, barWidth * clamp01(progress)), barHeight, barHeight / 2)
+      ctx.fill()
+      ctx.fillStyle = '#64748b'
+      ctx.font = '600 26px "Segoe UI", system-ui, sans-serif'
+      ctx.fillText(`${Math.round(clamp01(progress) * 100)}%`, 960, y + barHeight + 44)
+    }
+  }
+
+  draw('Reading the file…', 0)
+
+  return {
+    canvas,
+    attach(target: VideoSource): void {
+      source = target
+    },
+    paint(headline: string, progress: number): void {
+      draw(headline, progress)
+      if (source) markDirty(source)
+    },
+    fail(message: string): void {
+      failed = message
+      draw('', 0)
+      if (source) markDirty(source)
+    }
+  }
+}
+
+/** Resolve once the element has metadata, or explain what went wrong. */
+function waitForMediaMetadata(element: HTMLVideoElement, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (element.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      resolve()
+      return
+    }
     const cleanup = (): void => {
       window.clearTimeout(timer)
       element.removeEventListener('loadedmetadata', onReady)
       element.removeEventListener('error', onError)
     }
+    const timer = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('Timed out waiting for the media file to become readable.'))
+    }, timeoutMs)
     const onReady = (): void => {
       cleanup()
       resolve()
     }
     const onError = (): void => {
+      const code = element.error?.code
       cleanup()
       reject(
         new Error(
-          'Could not read this media file. Formats other than MP4/WebM with H.264 or VP9 need converting first.'
+          code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+            ? 'The built-in player cannot decode this file, even after conversion.'
+            : 'The media file could not be read.'
         )
       )
     }
     element.addEventListener('loadedmetadata', onReady)
     element.addEventListener('error', onError)
   })
+}
 
-  // Start playback immediately unless paused by the operator
-  if (!input.paused) {
-    void element.play().catch(() => undefined)
+/** Human-readable line for the moment a conversion starts. */
+function describePreparation(preparation: MediaPreparation): string {
+  switch (preparation.mode) {
+    case 'remux':
+      return 'Repackaging the file (no quality loss)…'
+    case 'transcode-audio':
+      return 'Converting the audio track…'
+    case 'transcode-video':
+      return 'Converting to H.264 MP4…'
+    default:
+      return 'Opening the file…'
+  }
+}
+
+/**
+ * One attempt: prepare the file, wait out any conversion, then confirm the
+ * element can really decode what came back. `escalate` forces a full conversion,
+ * which is what an attempted-but-rejected native playback needs.
+ */
+async function attemptFilePlayback(
+  path: string,
+  input: InputDefinition,
+  surface: PreparingSurface,
+  escalate: boolean
+): Promise<PlaybackAttempt> {
+  const api = window.openmix
+  if (!api?.prepareMedia) {
+    return { ok: false, error: 'Media playback is unavailable in this build.', converted: false }
   }
 
-  // Reliable looping and end-of-stream notification for video and audio files
-  element.addEventListener('ended', () => {
-    if (element.loop) {
-      element.currentTime = 0
-      void element.play().catch(() => undefined)
-    } else {
-      window.dispatchEvent(
-        new CustomEvent('openmix:media-ended', { detail: { inputId: input.id } })
-      )
+  const prepared = await api.prepareMedia(
+    escalate ? { filePath: path, forceTranscode: true } : { filePath: path }
+  )
+  if (!prepared.ok || !prepared.preparation) {
+    return { ok: false, error: prepared.error ?? 'The file could not be opened.', converted: false }
+  }
+  const preparation = prepared.preparation
+
+  if (preparation.conversionRequired) {
+    surface.paint(describePreparation(preparation), 0)
+    const unsubscribe = api.onMediaProgress?.((event) => {
+      if (event.mediaId !== preparation.mediaId && event.filePath !== path) return
+      surface.paint(event.message, event.progress)
+    })
+    try {
+      const waited = await api.waitForMedia(preparation.mediaId)
+      if (!waited.ok) {
+        return { ok: false, error: waited.error ?? 'The conversion failed.', converted: true }
+      }
+    } finally {
+      unsubscribe?.()
     }
-  })
+  }
 
-  const isAudioOnly =
-    /\.(mp3|wav|ogg|aac|m4a|flac|wma)$/i.test(path) || element.videoWidth === 0
+  const element = createVideoElement()
+  // Only asked for when the server can actually answer it: a media element with
+  // crossOrigin set against a server without CORS headers refuses to load at all.
+  if (/^https?:/i.test(preparation.url)) element.crossOrigin = 'anonymous'
+  element.muted = true
+  element.loop = input.loop
+  element.preload = 'auto'
+  element.src = preparation.url
 
-  let source: VideoSource
-  if (isAudioOnly) {
-    // For audio files, draw a high-definition studio audio card for WebGL composition
-    const canvas = createAudioCardCanvas(input.name || 'Audio Track')
-    source = createSourceBase(canvas, 1920, 1080, () => {
-      try {
-        element.pause()
-      } catch {
-        // Ignored
+  try {
+    await waitForMediaMetadata(element, 30000)
+    return { ok: true, preparation, element }
+  } catch (error) {
+    try {
+      element.pause()
+    } catch {
+      // Already detached.
+    }
+    element.removeAttribute('src')
+    element.load()
+    void api.releaseMedia?.(preparation.mediaId).catch(() => undefined)
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+      converted: preparation.converted
+    }
+  }
+}
+
+interface SilentAudioWatch {
+  media: HTMLVideoElement
+  path: string
+  label: string
+  input: InputDefinition
+  surface: PreparingSurface
+  /** Called with the replacement preparation once the fix is in place. */
+  onReplaced(preparation: MediaPreparation): void
+  /** True once the input was disposed or the element replaced. */
+  isStale(): boolean
+}
+
+/**
+ * Catch the silent-picture trap: a track Chromium has no decoder for produces no
+ * error at all, so the file plays with sound missing and nothing to notice.
+ *
+ * The check only runs when the picture is really playing, the element is not
+ * muted (a muted element may legitimately decode no audio — the mixer unmutes it
+ * when it taps the element), the file is supposed to have sound, and the browser
+ * exposes its decoded-byte counter. When it fires, the file is converted in the
+ * background and the element switches over at the position it had reached, so the
+ * picture keeps playing while the sound is repaired.
+ */
+function watchForSilentAudio(watch: SilentAudioWatch): void {
+  const decodedAudioBytes = (): number | null => {
+    const counter = (watch.media as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
+      .webkitAudioDecodedByteCount
+    return typeof counter === 'number' ? counter : null
+  }
+
+  const startedAt = performance.now()
+  let lastPosition = watch.media.currentTime
+
+  const escalate = async (): Promise<void> => {
+    const api = window.openmix
+    if (!api?.prepareMedia) return
+    watch.surface.paint('Restoring the audio track…', 0)
+    const prepared = await api.prepareMedia({ filePath: watch.path, forceTranscode: true })
+    if (!prepared.ok || !prepared.preparation) return
+    const preparation = prepared.preparation
+    if (preparation.conversionRequired) {
+      const waited = await api.waitForMedia(preparation.mediaId)
+      if (!waited.ok) {
+        notify({
+          type: 'warning',
+          title: 'Audio still missing',
+          message: `${watch.label}: ${waited.error ?? 'the audio track could not be converted.'}`
+        })
+        return
       }
-      element.removeAttribute('src')
-      element.load()
-    })
-  } else {
-    source = liveVideoSource(element, () => {
-      try {
-        element.pause()
-      } catch {
-        // Ignored
-      }
-      element.removeAttribute('src')
-      element.load()
+    }
+    if (watch.isStale()) {
+      void api.releaseMedia?.(preparation.mediaId).catch(() => undefined)
+      return
+    }
+
+    // Same element, new source: the mixer's audio tap stays connected.
+    const media = watch.media
+    const wasPaused = media.paused
+    const resumeAt = media.currentTime
+    media.src = preparation.url
+    try {
+      await waitForMediaMetadata(media, 30000)
+    } catch {
+      return
+    }
+    media.loop = watch.input.loop
+    if (resumeAt > 0 && Number.isFinite(media.duration)) {
+      media.currentTime = Math.min(resumeAt, Math.max(0, media.duration - 0.1))
+    }
+    if (!wasPaused) void media.play().catch(() => undefined)
+    watch.onReplaced(preparation)
+    notify({
+      type: 'info',
+      title: 'Audio restored',
+      message: `${watch.label}: this file's sound needed converting, and now plays.`
     })
   }
 
-  // File audio comes from the element, so the mixer uses a media-element source.
-  source.audioElement = element
+  const tick = (): void => {
+    if (watch.isStale() || performance.now() - startedAt > 12000) return
+    const decoded = decodedAudioBytes()
+    if (decoded === null) return
+    if (decoded > 0) return
+    if (watch.media.muted || watch.media.paused || watch.media.ended) {
+      // Not a fair test yet: a muted or held element need not decode anything.
+      window.setTimeout(tick, 1000)
+      return
+    }
+    if (watch.media.currentTime <= lastPosition) {
+      // Nothing is advancing, so there is nothing to decode.
+      window.setTimeout(tick, 1000)
+      return
+    }
+    lastPosition = watch.media.currentTime
+    void escalate()
+  }
+
+  window.setTimeout(tick, 3000)
+}
+
+export async function createFileSource(input: InputDefinition): Promise<VideoSource> {
+  const path = input.source.filePath
+  if (!path) throw new Error('No media file is set for this input.')
+
+  const label = input.name || fileNameOf(path)
+  const surface = createPreparingSurface(label)
+  let element: HTMLVideoElement | null = null
+  let mediaId: string | null = null
+  let disposed = false
+  /** Stops following the element's frames, once the real element is in place. */
+  let stopFrames: (() => void) | null = null
+
+  const releaseCurrent = (): void => {
+    const current = element
+    if (current) {
+      try {
+        current.pause()
+      } catch {
+        // Already detached.
+      }
+      try {
+        current.removeAttribute('src')
+        current.load()
+      } catch {
+        // Already detached.
+      }
+    }
+    const id = mediaId
+    mediaId = null
+    if (id) void window.openmix?.releaseMedia?.(id).catch(() => undefined)
+  }
+
+  const source = createSourceBase(surface.canvas, 1920, 1080, () => {
+    disposed = true
+    // Stop reporting frames before the element goes away: a removed input must
+    // not keep a 1080p texture being uploaded for nobody.
+    stopFrames?.()
+    stopFrames = null
+    // Release while the reference is still there: nulling `element` first left the
+    // disposer with nothing to pause, so a retired element kept buffering a URL
+    // that had already been revoked.
+    releaseCurrent()
+    element = null
+  })
+  surface.attach(source)
+
+  source.pending = (async (): Promise<void> => {
+    const first = await attemptFilePlayback(path, input, surface, false)
+    let attempt = first
+    if (!first.ok && !first.converted) {
+      // The plan said this build could decode the file and it turned out not to:
+      // HEVC without a hardware decoder is the usual case. Convert it for real.
+      surface.paint('Converting for playback…', 0)
+      attempt = await attemptFilePlayback(path, input, surface, true)
+    }
+    if (!attempt.ok) {
+      surface.fail(attempt.error)
+      notify({
+        type: 'error',
+        title: 'Media could not be played',
+        message: `${label}: ${attempt.error}`,
+        actionLabel: 'Relink File…',
+        onAction: async () => {
+          try {
+            const newPath = await window.openmix?.pickFile?.({
+              title: `Relink ${label}`,
+              filters: [{ name: 'Media Files', extensions: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'ts', 'mp3', 'wav', 'aac', 'flac', 'png', 'jpg'] }]
+            })
+            if (newPath) {
+              window.dispatchEvent(
+                new CustomEvent('openmix:relink-input', {
+                  detail: { inputId: input.id, filePath: newPath }
+                })
+              )
+            }
+          } catch {
+            // User cancelled
+          }
+        }
+      })
+      // Do not throw: surface.canvas already presents a readable error card, and returning
+      // gracefully allows the user to relink or close the input without breaking engine promises.
+      return
+    }
+    if (disposed) {
+      void window.openmix?.releaseMedia?.(attempt.preparation.mediaId).catch(() => undefined)
+      return
+    }
+
+    const media = attempt.element
+    element = media
+    mediaId = attempt.preparation.mediaId
+
+    if (attempt.preparation.hasVideo) {
+      source.element = media
+      if (media.videoWidth > 0) {
+        source.width = media.videoWidth
+        source.height = media.videoHeight
+      }
+      markDirty(source)
+      // Follow the decoded frames, exactly as a camera does. Reporting only the
+      // hand-over uploads one frame and then draws that frame forever: the file
+      // plays, its sound plays, and every monitor sits on a still.
+      stopFrames = followElementFrames(media, () => {
+        if (disposed || element !== media) return
+        if (media.videoWidth > 0) {
+          source.width = media.videoWidth
+          source.height = media.videoHeight
+        }
+        markDirty(source)
+      })
+      if (media.readyState >= 2) {
+        markDirty(source)
+      } else {
+        media.addEventListener('loadeddata', () => markDirty(source), { once: true })
+      }
+    } else {
+      // Audio-only input: keep the studio card as the picture, sound still comes
+      // from the element through the mixer.
+      source.element = createAudioCardCanvas(label)
+      markDirty(source)
+    }
+    source.audioElement = media
+
+    media.addEventListener('ended', () => {
+      if (media.loop) {
+        media.currentTime = 0
+        void media.play().catch(() => undefined)
+      } else {
+        window.dispatchEvent(
+          new CustomEvent('openmix:media-ended', { detail: { inputId: input.id } })
+        )
+      }
+    })
+
+    // The element is created with `autoplay`, so an input that the project (or the
+    // operator) holds paused would otherwise start itself the moment the file is
+    // ready: the card would read PAUSED while the monitor played. Applying the
+    // state here — where the element is handed over — makes the input's own state
+    // authoritative, rather than whichever effect happens to run afterwards.
+    if (input.paused) {
+      try {
+        media.pause()
+      } catch {
+        // Already detached.
+      }
+    } else {
+      void media.play().catch(() => undefined)
+    }
+    markDirty(source)
+
+    const expectsAudio = attempt.preparation.probe.streams.some((stream) => stream.kind === 'audio')
+    if (!attempt.preparation.converted && expectsAudio) {
+      watchForSilentAudio({
+        media,
+        path,
+        label,
+        input,
+        surface,
+        isStale: () => disposed || element !== media,
+        onReplaced: (preparation) => {
+          // The superseded preparation is handed back, otherwise its registration
+          // and conversion reference would stay alive for the rest of the session.
+          const previous = mediaId
+          mediaId = preparation.mediaId
+          if (previous && previous !== preparation.mediaId) {
+            void window.openmix?.releaseMedia?.(previous).catch(() => undefined)
+          }
+          if (preparation.hasVideo && media.videoWidth > 0) {
+            source.width = media.videoWidth
+            source.height = media.videoHeight
+          }
+          markDirty(source)
+        }
+      })
+    }
+  })()
+
   return source
 }
 

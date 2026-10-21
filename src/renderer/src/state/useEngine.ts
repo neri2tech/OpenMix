@@ -322,6 +322,22 @@ export function useEngine(state: ProjectState): Engine {
       // Publish the open sources so the audio engine can route their sound
       setSources(new Map(registry.entries().map((e) => [e.inputId, e.source])))
       setSourcesRevision((value) => value + 1)
+
+      // A source may still be preparing itself: a media file being converted for
+      // playback hands over its real element only when that finishes. Re-publish
+      // once it settles so playback state and the audio graph pick it up — the
+      // element's audio can only be tapped after it exists.
+      const pending = registry
+        .entries()
+        .map((entry) => entry.source.pending)
+        .filter((value): value is Promise<void> => Boolean(value))
+      if (pending.length > 0) {
+        void Promise.allSettled(pending).then(() => {
+          if (cancelled) return
+          setSources(new Map(registry.entries().map((e) => [e.inputId, e.source])))
+          setSourcesRevision((value) => value + 1)
+        })
+      }
     })()
 
     return () => {
@@ -335,6 +351,23 @@ export function useEngine(state: ProjectState): Engine {
   useEffect(() => {
     const registry = registryRef.current
     if (!registry) return
+
+    const isLowEnd = Boolean(state.output?.lowEndMode)
+    const activeInputIds = new Set<string>()
+    if (isLowEnd) {
+      const pgmScene = state.scenes.find((s) => s.id === state.switcher.programSceneId)
+      if (pgmScene) {
+        for (const l of pgmScene.layers) if (l.visible) activeInputIds.add(l.inputId)
+      }
+      const pvwScene = state.scenes.find((s) => s.id === state.switcher.previewSceneId)
+      if (pvwScene) {
+        for (const l of pvwScene.layers) if (l.visible) activeInputIds.add(l.inputId)
+      }
+      for (const ovl of state.overlays) {
+        if (ovl.active && ovl.inputId) activeInputIds.add(ovl.inputId)
+      }
+    }
+
     for (const input of state.inputs) {
       const source = registry.get(input.id)
       if (!source) continue
@@ -352,7 +385,8 @@ export function useEngine(state: ProjectState): Engine {
             }
           }
         }
-        if (input.paused) {
+        const shouldPause = input.paused || (isLowEnd && !activeInputIds.has(input.id))
+        if (shouldPause) {
           if (!mediaEl.paused) {
             try {
               mediaEl.pause()
@@ -371,7 +405,10 @@ export function useEngine(state: ProjectState): Engine {
         }
       }
     }
-  }, [state.inputs])
+    // `sourcesRevision` is a dependency on purpose: a file input that was still
+    // converting when it registered only gets its media element later, and its
+    // play/pause and loop state has to be applied then.
+  }, [state.inputs, state.switcher, state.scenes, state.overlays, state.output?.lowEndMode, sourcesRevision])
 
   // Retry playback on user interaction in case autoplay policy blocked initial play
   useEffect(() => {
@@ -913,36 +950,16 @@ function drawThumbnails2D(
     return
   }
 
-  // Tri-phase cadence (20 FPS per card) when there are >8 inputs, or alternating (30 FPS) for >2 inputs.
-  // This guarantees Program, Preview and UI controls maintain locked 60 FPS with zero stutter!
-  if (inputs.length > 8) {
-    const phase = thumbFrameCount % 3
-    for (let i = 0; i < inputs.length; i++) {
-      if (i % 3 === phase) {
-        const input = inputs[i]!
-        const ctx = contexts.get(input.id)
-        if (ctx) drawSingleThumbnail2D(input, ctx, registry, inputs)
-      }
+  // Smooth cadence (5-10 FPS per tile thumbnail) distributing redraws evenly across frames.
+  // This frees up significant CPU/GPU decoding headroom on low-end PCs while keeping live tile monitors responsive.
+  const interval = inputs.length > 8 ? 10 : 6 // 6 FPS for large rosters, 10 FPS normally
+  const phase = thumbFrameCount % interval
+  for (let i = 0; i < inputs.length; i++) {
+    if (i % interval === phase) {
+      const input = inputs[i]!
+      const ctx = contexts.get(input.id)
+      if (ctx) drawSingleThumbnail2D(input, ctx, registry, inputs)
     }
-    return
-  }
-
-  if (inputs.length > 2) {
-    const isOdd = thumbFrameCount % 2 === 1
-    for (let i = 0; i < inputs.length; i++) {
-      if ((i % 2 === 1) === isOdd) {
-        const input = inputs[i]!
-        const ctx = contexts.get(input.id)
-        if (ctx) drawSingleThumbnail2D(input, ctx, registry, inputs)
-      }
-    }
-    return
-  }
-
-  for (const input of inputs) {
-    const ctx = contexts.get(input.id)
-    if (!ctx) continue
-    drawSingleThumbnail2D(input, ctx, registry, inputs)
   }
 }
 

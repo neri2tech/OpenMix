@@ -1,0 +1,38 @@
+app-id: live.openmix.app
+runtime: org.freedesktop.Platform
+runtime-version: '23.08'
+sdk: org.freedesktop.Sdk
+command: openmix
+separate-locales: false
+
+finish-args:
+  # Display & Windowing
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  # Network (RTMP streaming, NDI, Web controller port 8088)
+  - --share=network
+  # Audio (PulseAudio / PipeWire)
+  - --socket=pulseaudio
+  # Hardware devices (Webcams, capture cards, USB controllers)
+  - --device=all
+  # File access for media files and recordings
+  - --filesystem=host
+
+modules:
+  - name: openmix
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 openmix /app/bin/openmix
+      - install -Dm644 live.openmix.app.desktop /app/share/applications/live.openmix.app.desktop
+      - install -Dm644 live.openmix.app.png /app/share/icons/hicolor/512x512/apps/live.openmix.app.png
+      - install -Dm644 live.openmix.app.metainfo.xml /app/share/metainfo/live.openmix.app.metainfo.xml
+    sources:
+      - type: file
+        path: openmix
+      - type: file
+        path: live.openmix.app.desktop
+      - type: file
+        path: live.openmix.app.png
+      - type: file
+        path: live.openmix.app.metainfo.xml

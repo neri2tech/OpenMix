@@ -20,7 +20,7 @@ interface VMixRecordingSetupModalProps {
   dispatch: React.Dispatch<Action>
   onClose: () => void
   isRecording?: boolean
-  onStartRecording?: () => void
+  onStartRecording?: (settings?: Partial<RecordSettings>) => void
   onStopRecording?: () => void
   onOpenSettings?: () => void
 }
@@ -94,12 +94,21 @@ export function VMixRecordingSetupModal({
   const [profile, setProfile] = useState<string>(initialSettings.profile || 'H264Baseline')
   const [useHardwareEncoder, setUseHardwareEncoder] = useState<boolean>(initialSettings.useHardwareEncoder ?? true)
   const [faultTolerant, setFaultTolerant] = useState<boolean>(initialSettings.faultTolerant ?? false)
+  const [autoRemuxMp4, setAutoRemuxMp4] = useState<boolean>(initialSettings.autoRemuxMp4 ?? false)
+  const [multiTrackAudio, setMultiTrackAudio] = useState<boolean>(initialSettings.multiTrackAudio ?? false)
   const [audioEnabled, setAudioEnabled] = useState<boolean>(initialSettings.trackMode !== 'video_only')
   const [audioSource, setAudioSource] = useState<string>(initialSettings.audioSource || 'Master')
   const [audioDelayMs, setAudioDelayMs] = useState<number>(initialSettings.audioDelayMs ?? 0)
   const [audioBitrateKbps, setAudioBitrateKbps] = useState<number>(initialSettings.audioBitrateKbps ?? 128)
   const [splitMinutes, setSplitMinutes] = useState<number>(initialSettings.splitMinutes ?? 0)
   const [outputFeed, setOutputFeed] = useState<string>(initialSettings.outputFeed || 'Output 2')
+
+  /**
+   * Last probe of the picked folder. `null` when the operator has not yet
+   * browsed, `ok` true when the path is usable, `ok` false when it is not.
+   * Surfaced inline so a CFA-blocked pick is visible before Save is even tried.
+   */
+  const [pathValidation, setPathValidation] = useState<{ ok: boolean; dir: string; error?: string } | null>(null)
 
   const loadChannelData = (tab: 1 | 2): void => {
     const s = getChannelSettings(tab)
@@ -123,6 +132,8 @@ export function VMixRecordingSetupModal({
     setProfile(s.profile || 'H264Baseline')
     setUseHardwareEncoder(s.useHardwareEncoder ?? true)
     setFaultTolerant(s.faultTolerant ?? false)
+    setAutoRemuxMp4(s.autoRemuxMp4 ?? false)
+    setMultiTrackAudio(s.multiTrackAudio ?? false)
     setAudioEnabled(s.trackMode !== 'video_only')
     setAudioSource(s.audioSource || 'Master')
     setAudioDelayMs(s.audioDelayMs ?? 0)
@@ -136,10 +147,35 @@ export function VMixRecordingSetupModal({
       title: 'Select Recordings Folder',
       defaultPath: outputPath || ''
     })
-    if (dir) setOutputPath(dir)
+    if (dir) {
+      setOutputPath(dir)
+      setPathValidation(null)
+      // Immediately commit to project state and machine preferences
+      dispatch({
+        type: 'record/set',
+        channel: activeChannelTab,
+        settings: { outputPath: dir }
+      })
+      void window.openmix.setRecordingsDir?.(dir).catch(() => undefined)
+
+      try {
+        const probe = await window.openmix.validateOutputPath?.(dir)
+        if (probe && !probe.writable) {
+          setPathValidation({
+            ok: false,
+            error: probe.error ?? 'This folder cannot be written to.',
+            dir
+          })
+          return
+        }
+        setPathValidation({ ok: true, dir })
+      } catch {
+        // Probe is best-effort; the main process will re-check on Record.
+      }
+    }
   }
 
-  const commitCurrentToState = (channel: 1 | 2): void => {
+  const commitCurrentToState = (channel: 1 | 2, overridePath?: string): void => {
     let fmt: RecordFormat = 'mp4'
     let vCodec: string | null = null
     let aCodec: string | undefined = undefined
@@ -182,11 +218,13 @@ export function VMixRecordingSetupModal({
           ? 'video_only'
           : (state.record.trackMode === 'video_audio_separate' ? 'video_audio_separate' : 'video_audio')
 
+    const effectivePath = overridePath ?? outputPath
+
     dispatch({
       type: 'record/set',
       channel,
       settings: {
-        outputPath,
+        outputPath: effectivePath,
         filenamePrefix,
         format: fmt,
         trackMode,
@@ -199,6 +237,8 @@ export function VMixRecordingSetupModal({
         audioCodec: aCodec,
         useHardwareEncoder,
         faultTolerant,
+        autoRemuxMp4,
+        multiTrackAudio,
         audioSource,
         audioDelayMs,
         audioBitrateKbps,
@@ -215,8 +255,35 @@ export function VMixRecordingSetupModal({
     loadChannelData(targetTab)
   }
 
-  const handleSave = (): void => {
-    commitCurrentToState(activeChannelTab)
+  const handleSave = async (): Promise<void> => {
+    let effectivePath = outputPath
+    // If the folder is invalid or blocked by CFA, automatically revert to safe default recordings folder
+    if (pathValidation && !pathValidation.ok) {
+      const safe = 'C:\\OpenMix\\Recordings'
+      effectivePath = safe
+      setOutputPath(safe)
+      setPathValidation({ ok: true, dir: safe })
+      void window.openmix.setRecordingsDir?.(safe).catch(() => undefined)
+    } else if (outputPath && (!pathValidation || pathValidation.dir !== outputPath)) {
+      try {
+        const probe = await window.openmix.validateOutputPath?.(outputPath)
+        if (probe && !probe.writable) {
+          const safe = 'C:\\OpenMix\\Recordings'
+          effectivePath = safe
+          setOutputPath(safe)
+          setPathValidation({ ok: true, dir: safe })
+          void window.openmix.setRecordingsDir?.(safe).catch(() => undefined)
+        } else {
+          setPathValidation({ ok: true, dir: outputPath })
+        }
+      } catch {
+        // Probe is best-effort; main process will re-check on Record.
+      }
+    }
+    commitCurrentToState(activeChannelTab, effectivePath)
+    if (effectivePath) {
+      void window.openmix.setRecordingsDir?.(effectivePath).catch(() => undefined)
+    }
     onClose()
   }
 
@@ -436,8 +503,88 @@ export function VMixRecordingSetupModal({
                     >
                       Browse
                     </button>
+                    <button
+                      type="button"
+                      className="vmix-btn-browse"
+                      onClick={() => {
+                        const safe = defaultRecordingsDir || 'C:\\OpenMix\\Recordings'
+                        setOutputPath(safe)
+                        setPathValidation({ ok: true, dir: safe })
+                        void window.openmix.setRecordingsDir?.(safe).catch(() => undefined)
+                      }}
+                      title="Reset to default safe recordings directory (C:\OpenMix\Recordings)"
+                      style={{ padding: '0 10px', height: 26, background: '#1e293b', border: '1px solid #334155', color: '#94a3b8', borderRadius: 3, cursor: 'pointer', fontSize: 11 }}
+                    >
+                      Default
+                    </button>
                   </div>
                 </div>
+
+                {/* Picked-folder validation: surfaces CFA / read-only / missing
+                    folder issues inline, with an action button to safely recover. */}
+                {pathValidation && !pathValidation.ok && (
+                  <div
+                    role="alert"
+                    style={{
+                      gridColumn: '2 / 3',
+                      marginTop: -8,
+                      marginBottom: 14,
+                      padding: '10px 12px',
+                      background: '#3b1d1d',
+                      border: '1px solid #7f1d1d',
+                      borderRadius: 4,
+                      color: '#fecaca',
+                      fontSize: 11,
+                      lineHeight: 1.4
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, marginBottom: 4, color: '#f87171' }}>
+                      Cannot record to: {pathValidation.dir}
+                    </div>
+                    <div>{pathValidation.error}</div>
+                    <div style={{ marginTop: 6, opacity: 0.9 }}>
+                      On Windows, the most common cause is Controlled Folder Access (Ransomware Protection) blocking external tools from writing into protected user profile folders. Click below to switch to the safe OpenMix recordings folder.
+                    </div>
+                    <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const safe = defaultRecordingsDir || 'C:\\OpenMix\\Recordings'
+                          setOutputPath(safe)
+                          setPathValidation({ ok: true, dir: safe })
+                          void window.openmix.setRecordingsDir?.(safe).catch(() => undefined)
+                        }}
+                        style={{
+                          padding: '4px 12px',
+                          background: '#15803d',
+                          border: '1px solid #22c55e',
+                          borderRadius: 3,
+                          color: '#ffffff',
+                          fontWeight: 700,
+                          fontSize: 11,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ✓ Use Safe Default Folder ({defaultRecordingsDir || 'C:\\OpenMix\\Recordings'})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleBrowse()}
+                        style={{
+                          padding: '4px 10px',
+                          background: '#334155',
+                          border: '1px solid #475569',
+                          borderRadius: 3,
+                          color: '#f1f5f9',
+                          fontSize: 11,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Browse Other Location...
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Prefix Row */}
                 <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', alignItems: 'center', gap: 12, marginBottom: 14 }}>
@@ -570,7 +717,27 @@ export function VMixRecordingSetupModal({
                         onChange={(e) => setFaultTolerant(e.target.checked)}
                         style={{ cursor: 'pointer' }}
                       />
-                      <span>Fault Tolerant</span>
+                      <span>Fault Tolerant (Fragmented)</span>
+                    </label>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#e2e8f0', fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={autoRemuxMp4}
+                        onChange={(e) => setAutoRemuxMp4(e.target.checked)}
+                        style={{ cursor: 'pointer' }}
+                      />
+                      <span>Auto-Remux to MP4 on Stop</span>
+                    </label>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#e2e8f0', fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={multiTrackAudio}
+                        onChange={(e) => setMultiTrackAudio(e.target.checked)}
+                        style={{ cursor: 'pointer' }}
+                      />
+                      <span>Multi-Track Audio (Master + Isolated)</span>
                     </label>
                   </div>
                 </div>
@@ -672,11 +839,26 @@ export function VMixRecordingSetupModal({
               className={`vmix-dialog-btn ${isRecording ? 'vmix-dialog-btn--cancel' : 'vmix-dialog-btn--ok'}`}
               style={{ minWidth: 84, height: 30, fontWeight: 700, background: isRecording ? '#dc2626' : '#15803d', color: '#ffffff', border: 'none' }}
               onClick={() => {
-                commitCurrentToState(activeChannelTab)
+                let effectivePath = outputPath
+                if (pathValidation && !pathValidation.ok) {
+                  effectivePath = 'C:\\OpenMix\\Recordings'
+                  setOutputPath(effectivePath)
+                  setPathValidation({ ok: true, dir: effectivePath })
+                  void window.openmix.setRecordingsDir?.(effectivePath).catch(() => undefined)
+                }
+                commitCurrentToState(activeChannelTab, effectivePath)
+                if (effectivePath) {
+                  void window.openmix.setRecordingsDir?.(effectivePath).catch(() => undefined)
+                }
                 if (isRecording) {
                   onStopRecording?.()
                 } else {
-                  onStartRecording?.()
+                  const fmt = selectedFormat === 'MKV' ? 'mkv' : selectedFormat === 'MOV' ? 'mov' : selectedFormat === 'TS' ? 'ts' : selectedFormat === 'WebM' ? 'webm' : (selectedFormat === 'AVI' || selectedFormat === 'vMix AVI') ? 'avi' : selectedFormat === 'WMV' ? 'wmv' : 'mp4'
+                  onStartRecording?.({
+                    outputPath: effectivePath,
+                    filenamePrefix,
+                    format: fmt
+                  })
                 }
               }}
             >
@@ -718,7 +900,13 @@ export function VMixRecordingSetupModal({
               type="button"
               className="vmix-dialog-btn vmix-dialog-btn--ok"
               onClick={handleSave}
-              style={{ minWidth: 84, height: 30, fontWeight: 600 }}
+              title="Save recording settings and close"
+              style={{
+                minWidth: 84,
+                height: 30,
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
             >
               OK
             </button>

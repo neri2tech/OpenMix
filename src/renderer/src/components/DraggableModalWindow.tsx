@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { IconClose, IconMaximize, IconMinimize } from './icons/UntitledIcons'
 
 export interface DraggableModalWindowProps {
@@ -282,7 +283,7 @@ export function DraggableModalWindow({
 
   const isScaled = transform.scale !== 1
 
-  return (
+  const content = (
     <div
       className="vmix-modal-backdrop"
       onClick={closeOnBackdropClick ? onClose : undefined}
@@ -300,7 +301,7 @@ export function DraggableModalWindow({
           maxHeight: transform.isMaximized ? '100vh' : 'none',
           transform: !transform.isMaximized && isScaled ? `scale(${transform.scale})` : undefined,
           transformOrigin: 'top left',
-          zIndex: 1000,
+          zIndex: 10000,
           ...style
         }}
         onClick={(e) => e.stopPropagation()}
@@ -450,4 +451,6 @@ export function DraggableModalWindow({
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

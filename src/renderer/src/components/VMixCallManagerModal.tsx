@@ -127,12 +127,12 @@ export function VMixCallManagerModal({
 
   const handleCopyUrl = (url: string): void => {
     navigator.clipboard?.writeText(url)
-    notify({ type: 'success', title: 'vMix Call', message: 'Guest Join Link copied to clipboard!' })
+    notify({ type: 'success', title: 'Remote Guests', message: 'Guest Join Link copied to clipboard!' })
   }
 
   const handleCopyPassword = (pw: string): void => {
     navigator.clipboard?.writeText(pw)
-    notify({ type: 'success', title: 'vMix Call', message: 'Call Password copied to clipboard!' })
+    notify({ type: 'success', title: 'Remote Guests', message: 'Call Password copied to clipboard!' })
   }
 
   const handleSendChat = (): void => {
@@ -150,7 +150,7 @@ export function VMixCallManagerModal({
 
   return (
     <DraggableModalWindow
-      title="vMix Call Manager"
+      title="Remote Guests Manager"
       initialWidth={820}
       initialHeight={600}
       minWidth={720}
@@ -303,7 +303,7 @@ export function VMixCallManagerModal({
                 <button
                   onClick={() => {
                     setIsMuted(!isMuted)
-                    notify({ type: 'info', title: 'vMix Call', message: isMuted ? 'Unmuted guest audio' : 'Muted guest audio' })
+                    notify({ type: 'info', title: 'Remote Guests', message: isMuted ? 'Unmuted guest audio' : 'Muted guest audio' })
                   }}
                   style={{
                     flex: 1,
@@ -327,7 +327,7 @@ export function VMixCallManagerModal({
                 <button
                   onClick={() => {
                     setIsCameraOff(!isCameraOff)
-                    notify({ type: 'info', title: 'vMix Call', message: isCameraOff ? 'Restored guest video' : 'Turned off guest video' })
+                    notify({ type: 'info', title: 'Remote Guests', message: isCameraOff ? 'Restored guest video' : 'Turned off guest video' })
                   }}
                   style={{
                     flex: 1,

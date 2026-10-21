@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   FfmpegProcess,
   buildRecordArgs,
   buildStreamArgs,
   chooseEncoder,
   destination,
-  parseEncoders
+  parseEncoders,
+  probeDirectoryWritable,
+  summariseStreamFailure
 } from './ffmpeg'
 
 const SAMPLE_ENCODERS = `
@@ -37,6 +42,28 @@ describe('parseEncoders', () => {
 
   it('returns nothing for unrelated output', () => {
     expect(parseEncoders('ffmpeg version 7.0\n')).toEqual([])
+  })
+
+  it('keeps encoder names that contain a hyphen', () => {
+    // Regression: an earlier `[A-Za-z0-9_]+` filter dropped every hyphenated
+    // encoder, so the app told operators their ffmpeg "lacks libvpx-vp9" and
+    // refused to record WebM on a build that has it.
+    const listing = `
+Encoders:
+ V..... = Video
+ ------
+ V..... libvpx               libvpx VP8 (codec vp8)
+ V....D libvpx-vp9           libvpx VP9 (codec vp9)
+ V....D libaom-av1           libaom AV1 (codec av1)
+ V..... vp9_qsv              VP9 video (Intel Quick Sync Video acceleration) (codec vp9)
+`
+    const names = parseEncoders(listing)
+    expect(names).toContain('libvpx-vp9')
+    expect(names).toContain('libaom-av1')
+    expect(names).toContain('libvpx')
+    expect(names).toContain('vp9_qsv')
+    // Dots and slashes are still not encoder names.
+    expect(parseEncoders(' V..... = Video\n')[0]).toBeUndefined()
   })
 })
 
@@ -242,6 +269,63 @@ describe('buildStreamArgs extended settings', () => {
 })
 
 describe('Recording formats and container compatibility', () => {
+  it('timestamps a live recorder feed by arrival time, and normalises its rate', () => {
+    // MediaRecorder delivers bursts and can repeat timestamps; muxers reject that
+    // ("non monotonically increasing dts") and ASF turned a WMV take into a
+    // 0.02-second file because of it.
+    const args = buildRecordArgs({
+      outputPath: 'C:/out/show.wmv',
+      videoIsH264: false,
+      encoder: 'libx264',
+      audioBitrateKbps: 128
+    })
+    expect(args[args.indexOf('-use_wallclock_as_timestamps') + 1]).toBe('1')
+    expect(args[args.indexOf('-fps_mode') + 1]).toBe('cfr')
+    // The option must stay an input option: it has to precede -i pipe:0.
+    expect(args.indexOf('-use_wallclock_as_timestamps')).toBeLessThan(args.indexOf('-i'))
+  })
+
+  it('sets the recording frame rate when one was requested', () => {
+    const args = buildRecordArgs({
+      outputPath: 'C:/out/show.mp4',
+      videoIsH264: false,
+      encoder: 'libx264',
+      fps: 30
+    })
+    expect(args[args.indexOf('-r') + 1]).toBe('30')
+    expect(args[args.indexOf('-fps_mode') + 1]).toBe('cfr')
+  })
+
+  it('keeps uncompressed PCM for MOV, which the UI promises', () => {
+    const args = buildRecordArgs({
+      outputPath: 'C:/out/take.mov',
+      videoIsH264: true,
+      encoder: 'libx264',
+      audioCodec: 'pcm_s16le',
+      audioBitrateKbps: 192
+    })
+    expect(args[args.indexOf('-c:a') + 1]).toBe('pcm_s16le')
+  })
+
+  it('never asks FLV to carry Opus or PCM', () => {
+    const stream = buildStreamArgs({
+      url: 'rtmp://a.example/live',
+      streamKey: 'k',
+      videoIsH264: false,
+      encoder: 'libx264',
+      audioCodec: 'opus'
+    })
+    expect(stream[stream.indexOf('-c:a') + 1]).toBe('aac')
+    const pcm = buildStreamArgs({
+      url: 'rtmp://a.example/live',
+      streamKey: 'k',
+      videoIsH264: false,
+      encoder: 'libx264',
+      audioCodec: 'pcm_s16le'
+    })
+    expect(pcm[pcm.indexOf('-c:a') + 1]).toBe('aac')
+  })
+
   it('chooses libvpx-vp9 and libopus for WebM recording', () => {
     const args = buildRecordArgs({
       outputPath: 'C:/out/show.webm',
@@ -309,6 +393,124 @@ describe('FfmpegProcess byte and chunk metrics', () => {
     const res = await proc.stop()
     expect(res.code).toBeNull()
     expect(res.bytesWritten).toBe(0)
+  })
+})
+
+describe('probeDirectoryWritable', () => {
+  // Each test gets its own scratch directory under the OS temp dir, so they
+  // never collide and the suite cleans up after itself even on failure.
+  function freshDir(): string {
+    return mkdtempSync(join(tmpdir(), 'openmix-probe-'))
+  }
+
+  it('returns writable=true for a normal directory', async () => {
+    const dir = freshDir()
+    try {
+      const probe = await probeDirectoryWritable(dir)
+      expect(probe.writable).toBe(true)
+      expect(probe.existed).toBe(true)
+      expect(probe.error).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns writable=false for a non-existent path', async () => {
+    const dir = freshDir()
+    const missing = join(dir, 'does-not-exist')
+    const probe = await probeDirectoryWritable(missing)
+    expect(probe.writable).toBe(false)
+    expect(probe.existed).toBe(false)
+    expect(probe.error).toMatch(/does not exist/i)
+  })
+
+  it('returns writable=false when the path is a file, not a folder', async () => {
+    const dir = freshDir()
+    const filePath = join(dir, 'a-file.txt')
+    writeFileSync(filePath, 'x')
+    try {
+      const probe = await probeDirectoryWritable(filePath)
+      expect(probe.writable).toBe(false)
+      expect(probe.error).toMatch(/not a folder/i)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects an empty string without touching the file system', async () => {
+    const probe = await probeDirectoryWritable('')
+    expect(probe.writable).toBe(false)
+    expect(probe.error).toMatch(/no folder/i)
+  })
+
+  it('returns writable=false and a cause for a read-only directory', async () => {
+    if (process.platform === 'win32') {
+      // Windows honours read-only flags only on files, not on directories; the
+      // OS denies directory writes via ACLs instead. Skip — the file-system
+      // level chmod is portable enough to exercise the catch path on POSIX.
+      return
+    }
+    const dir = freshDir()
+    try {
+      chmodSync(dir, 0o555)
+      const probe = await probeDirectoryWritable(dir)
+      expect(probe.writable).toBe(false)
+      expect(probe.cause).toBeDefined()
+    } finally {
+      chmodSync(dir, 0o755)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('summariseStreamFailure', () => {
+  it('translates "Connection refused" into an ingest-unreachable hint', () => {
+    const summary = summariseStreamFailure([
+      'rtmp://live.twitch.tv/app/key: Connection refused'
+    ])
+    expect(summary.title).toMatch(/refused/i)
+    expect(summary.hint).toMatch(/server/i)
+  })
+
+  it('translates DNS / no-route failures into a network hint', () => {
+    const summary = summariseStreamFailure([
+      'Could not resolve host: live.example.com: Name or service not known'
+    ])
+    expect(summary.title).toMatch(/cannot reach/i)
+    expect(summary.hint.toLowerCase()).toContain('hostname')
+  })
+
+  it('translates SSL / TLS failures into a certificate hint', () => {
+    const summary = summariseStreamFailure([
+      'SSL_connect: certificate verify failed (self signed certificate)'
+    ])
+    expect(summary.title).toMatch(/tls|handshake/i)
+  })
+
+  it('translates auth / stream-key failures into a key hint', () => {
+    const summary = summariseStreamFailure([
+      'Server error: Publish rejected for stream key.'
+    ])
+    expect(summary.title).toMatch(/rejected/i)
+    expect(summary.hint).toMatch(/stream key/i)
+  })
+
+  it('falls back to the raw stderr tail when nothing matches', () => {
+    const tail = [
+      'Some weird warning',
+      '[rtmp @ 0x55] Handshake completed',
+      '[flv @ 0x55] Something obscure happened here'
+    ]
+    const summary = summariseStreamFailure(tail)
+    expect(summary.title).toMatch(/ffmpeg could not start the stream/i)
+    expect(summary.hint).toContain('Some weird warning')
+  })
+
+  it('truncates a very long raw tail to keep toasts readable', () => {
+    const long = 'x'.repeat(500)
+    const summary = summariseStreamFailure([long, long, long])
+    // The fallback joins the last 3 lines, so the hint is at most ~240 + ellipsis
+    expect(summary.hint.length).toBeLessThanOrEqual(241)
   })
 })
 

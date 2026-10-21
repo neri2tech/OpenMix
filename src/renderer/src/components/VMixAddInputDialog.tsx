@@ -277,7 +277,7 @@ export function VMixAddInputDialog({
   const [bibleBook, setBibleBook] = useState('John')
   const [bibleChapter, setBibleChapter] = useState(3)
   const [bibleVerse, setBibleVerse] = useState(16)
-  const [bibleTranslation, setBibleTranslation] = useState('NIV')
+  const [bibleTranslation, setBibleTranslation] = useState('KJV')
   const [bibleDisplayMode, setBibleDisplayMode] = useState<'lower-third' | 'full-screen' | 'split-screen'>('lower-third')
   const [bibleTheme, setBibleTheme] = useState<'sanctuary' | 'modern-dark' | 'broadcast-blue' | 'warm-gold'>('sanctuary')
   const [bibleAutoDetect, setBibleAutoDetect] = useState(true)
@@ -285,7 +285,7 @@ export function VMixAddInputDialog({
   const [bibleAiTopic, setBibleAiTopic] = useState('Faith & Trust')
   const [bibleAiPrompt, setBibleAiPrompt] = useState('')
   const [bibleAiResults, setBibleAiResults] = useState<ThematicScripture[]>(() =>
-    getTopicVerses('faith', 'NIV')
+    getTopicVerses('faith', 'KJV')
   )
   const [, setBibleUpdateTick] = useState(0)
 
@@ -2580,10 +2580,11 @@ export function VMixAddInputDialog({
                         setName(`Bible — ${bibleBook} ${bibleChapter}:${bibleVerse} (${tr})`)
                       }}
                     >
-                      <option value="NIV">NIV (New International Version - Full Canon)</option>
-                      <option value="KJV">KJV (King James Version - Full Canon)</option>
-                      <option value="ESV">ESV (English Standard Version - Full Canon)</option>
-                      <option value="NKJV">NKJV (New King James Version)</option>
+                      <option value="KJV">KJV (King James Version - Public Domain)</option>
+                      <option value="WEB">WEB (World English Bible - Public Domain)</option>
+                      <option value="NIV">NIV (Requires User API.Bible Key / License)</option>
+                      <option value="ESV">ESV (Requires User API.Bible Key / License)</option>
+                      <option value="NKJV">NKJV (User Custom Import / License)</option>
                     </select>
                   </div>
 
@@ -3347,7 +3348,7 @@ export function VMixAddInputDialog({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ background: '#0a0f1d', border: '1px solid #1e293b', borderRadius: 4, padding: '10px 14px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontWeight: 700, color: '#38bdf8' }}>vMix Call Credentials</span>
+                    <span style={{ fontWeight: 700, color: '#38bdf8' }}>Remote Guest Credentials</span>
                     <span style={{ fontSize: 10, color: '#10b981' }}>● Ready to connect</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>

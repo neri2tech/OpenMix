@@ -35,6 +35,15 @@ export interface VideoSource {
    * MediaElementAudioSourceNode instead of a stream.
    */
   audioElement?: HTMLMediaElement
+  /**
+   * Settles once the source is fully ready.
+   *
+   * A file input registers immediately with a preparation card and only hands
+   * over its real media element later, once the main process has converted it if
+   * that was needed. The engine waits on this before re-applying playback state
+   * and audio routing, so a source that arrives late is still wired up correctly.
+   */
+  pending?: Promise<void>
   dispose(): void
 }
 

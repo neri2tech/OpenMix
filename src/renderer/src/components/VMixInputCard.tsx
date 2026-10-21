@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { AudioChannelState, InputDefinition, ProjectState } from '@shared/types'
 import { OVERLAY_CHANNELS } from '@shared/types'
 import type { Action } from '../state/reducer'
@@ -63,6 +64,8 @@ function VMixInputCardComponent({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const failureMsg = failure ?? engine.failures.get(input.id)
   const [showVersePicker, setShowVersePicker] = useState(false)
+  const [popoverCoords, setPopoverCoords] = useState<{ top: number; left: number } | null>(null)
+  const verseBtnRef = useRef<HTMLButtonElement | null>(null)
   const [quickJumpText, setQuickJumpText] = useState('')
 
   const attach = useCallback(
@@ -251,39 +254,51 @@ function VMixInputCardComponent({
             </button>
           </div>
         </div>
-        {contextMenu && (
+        {contextMenu && typeof document !== 'undefined' && createPortal(
           <div
-            className="vmix-input-context-menu"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            onClick={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
+            style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+            onClick={(e) => { e.stopPropagation(); setContextMenu(null) }}
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setContextMenu(null) }}
           >
-            <button onClick={() => { handleCardClick(); setContextMenu(null) }}>
-              Send to Preview
-            </button>
-            <button onClick={() => { handleCardDoubleClick(); setContextMenu(null) }}>
-              Cut to Program
-            </button>
-            <button onClick={() => {
-              dispatch({ type: 'input/toggleCollapse', inputId: input.id })
-              setContextMenu(null)
-            }}>
-              Expand Input
-            </button>
-            <button onClick={() => {
-              dispatch({ type: 'input/createVirtual', inputId: input.id })
-              setContextMenu(null)
-            }}>
-              Create Virtual Input
-            </button>
-            <div className="vmix-input-context-menu__sep" />
-            <button onClick={() => { onOpenSettings(input.id); setContextMenu(null) }}>
-              Input Settings…
-            </button>
-            <button onClick={() => { pushClosedInput(input); dispatch({ type: 'input/remove', inputId: input.id }); setContextMenu(null) }}>
-              Close Input
-            </button>
-          </div>
+            <div
+              className="vmix-input-context-menu"
+              style={{
+                position: 'fixed',
+                left: Math.min(contextMenu.x, window.innerWidth - 190),
+                top: Math.min(contextMenu.y, window.innerHeight - 250),
+                zIndex: 99999
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <button onClick={() => { handleCardClick(); setContextMenu(null) }}>
+                Send to Preview
+              </button>
+              <button onClick={() => { handleCardDoubleClick(); setContextMenu(null) }}>
+                Cut to Program
+              </button>
+              <button onClick={() => {
+                dispatch({ type: 'input/toggleCollapse', inputId: input.id })
+                setContextMenu(null)
+              }}>
+                Expand Input
+              </button>
+              <button onClick={() => {
+                dispatch({ type: 'input/createVirtual', inputId: input.id })
+                setContextMenu(null)
+              }}>
+                Create Virtual Input
+              </button>
+              <div className="vmix-input-context-menu__sep" />
+              <button onClick={() => { onOpenSettings(input.id); setContextMenu(null) }}>
+                Input Settings…
+              </button>
+              <button onClick={() => { pushClosedInput(input); dispatch({ type: 'input/remove', inputId: input.id }); setContextMenu(null) }}>
+                Close Input
+              </button>
+            </div>
+          </div>,
+          document.body
         )}
       </div>
     )
@@ -389,7 +404,39 @@ function VMixInputCardComponent({
         }}
       >
         <canvas ref={attach} width={480} height={270} />
-        {failureMsg && <div className="vmix-card__error">{failureMsg}</div>}
+        {failureMsg && (
+          <div className="vmix-card__error" style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center', zIndex: 10 }}>
+            <span>{failureMsg}</span>
+            {input.source.filePath && (
+              <button
+                type="button"
+                className="vmix-card-btn"
+                style={{ fontSize: '11px', padding: '2px 8px', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '3px', cursor: 'pointer' }}
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  try {
+                    const newPath = await window.openmix?.pickFile?.({
+                      title: `Relink ${input.name}`,
+                      filters: [{ name: 'Media Files', extensions: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'ts', 'mp3', 'wav', 'aac', 'flac', 'png', 'jpg'] }]
+                    })
+                    if (newPath) {
+                      const fileName = newPath.split(/[/\\]/).pop() || input.name
+                      dispatch({
+                        type: 'input/patch',
+                        inputId: input.id,
+                        patch: { source: { ...input.source, filePath: newPath }, name: fileName }
+                      })
+                    }
+                  } catch {
+                    // Cancelled
+                  }
+                }}
+              >
+                Relink File…
+              </button>
+            )}
+          </div>
+        )}
         {isPlayable && (
           <button
             type="button"
@@ -592,12 +639,28 @@ function VMixInputCardComponent({
                       ‹
                     </button>
                     <button
+                      ref={verseBtnRef}
                       type="button"
                       className={`vmix-card-nav-label vmix-card-nav-label--btn ${showVersePicker ? 'is-active' : ''}`}
                       style={{ color: '#38bdf8', fontWeight: 700 }}
                       title={`${sc.book} ${sc.chapter}:${sc.verse} [${translation}] (Click to open Quick Bible Navigator)`}
                       onClick={(e) => {
                         e.stopPropagation()
+                        if (!showVersePicker && verseBtnRef.current) {
+                          const rect = verseBtnRef.current.getBoundingClientRect()
+                          const popoverWidth = 320
+                          const popoverHeight = 310
+                          let left = rect.left
+                          if (left + popoverWidth > window.innerWidth - 10) {
+                            left = window.innerWidth - popoverWidth - 10
+                          }
+                          if (left < 10) left = 10
+                          let top = rect.top - popoverHeight - 8
+                          if (top < 10) {
+                            top = Math.min(rect.bottom + 8, window.innerHeight - popoverHeight - 10)
+                          }
+                          setPopoverCoords({ top, left })
+                        }
                         setShowVersePicker((v) => !v)
                       }}
                     >
@@ -627,56 +690,89 @@ function VMixInputCardComponent({
                     </button>
                   </div>
 
-                  {/* Inline Quick Bible Navigator Popover */}
-                  {showVersePicker && (
+                  {/* Inline Quick Bible Navigator Popover (Portaled to break out of card overflow) */}
+                  {showVersePicker && typeof document !== 'undefined' && createPortal(
                     <div
-                      className="vmix-verse-popover"
-                      onClick={(e) => e.stopPropagation()}
-                      style={{
-                        position: 'absolute',
-                        bottom: '100%',
-                        left: 0,
-                        width: 290,
-                        marginBottom: 6,
-                        background: '#0f172a',
-                        border: '1px solid #0284c7',
-                        borderRadius: 6,
-                        boxShadow: '0 10px 25px -5px rgba(0,0,0,0.8), 0 0 10px rgba(2,132,199,0.3)',
-                        padding: 10,
-                        zIndex: 9999,
-                        color: '#f8fafc',
-                        fontSize: 11
-                      }}
+                      style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+                      onClick={(e) => { e.stopPropagation(); setShowVersePicker(false) }}
+                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setShowVersePicker(false) }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, borderBottom: '1px solid #1e293b', paddingBottom: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#38bdf8', fontSize: 12 }}>
-                          <span>📖</span>
-                          <span>{rawBook} {curCh}:{curV}</span>
-                          <span style={{ fontSize: 10, color: '#94a3b8', background: '#1e293b', padding: '1px 5px', borderRadius: 3 }}>
-                            {translation}
-                          </span>
+                      <div
+                        className="vmix-verse-popover"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                          position: 'fixed',
+                          top: popoverCoords?.top ?? 100,
+                          left: popoverCoords?.left ?? 100,
+                          width: 320,
+                          background: '#0f172a',
+                          border: '1px solid #0284c7',
+                          borderRadius: 6,
+                          boxShadow: '0 10px 25px -5px rgba(0,0,0,0.8), 0 0 10px rgba(2,132,199,0.3)',
+                          padding: 10,
+                          zIndex: 99999,
+                          color: '#f8fafc',
+                          fontSize: 11
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, borderBottom: '1px solid #1e293b', paddingBottom: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#38bdf8', fontSize: 12 }}>
+                            <span>📖</span>
+                            <span>{rawBook} {curCh}:{curV}</span>
+                            <span style={{ fontSize: 10, color: '#94a3b8', background: '#1e293b', padding: '1px 5px', borderRadius: 3 }}>
+                              {translation}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="vmix-btn-close"
+                            style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 14 }}
+                            onClick={() => setShowVersePicker(false)}
+                          >
+                            ✕
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          className="vmix-btn-close"
-                          style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 14 }}
-                          onClick={() => setShowVersePicker(false)}
-                        >
-                          ✕
-                        </button>
-                      </div>
 
-                      {/* Quick Citation Jump */}
-                      <div style={{ marginBottom: 8 }}>
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          <input
-                            type="text"
-                            placeholder="Jump e.g. Rom 8:28..."
-                            value={quickJumpText}
-                            onChange={(e) => setQuickJumpText(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault()
+                        {/* Quick Citation Jump */}
+                        <div style={{ marginBottom: 8 }}>
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            <input
+                              type="text"
+                              placeholder="Jump e.g. Rom 8:28..."
+                              value={quickJumpText}
+                              onChange={(e) => setQuickJumpText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  const ref = parseReference(quickJumpText)
+                                  if (ref) {
+                                    dispatch({
+                                      type: 'scripture/setVerse',
+                                      inputId: input.id,
+                                      book: ref.book,
+                                      chapter: ref.chapter,
+                                      verse: ref.verse,
+                                      translation
+                                    })
+                                    setQuickJumpText('')
+                                  }
+                                }
+                              }}
+                              style={{
+                                flex: 1,
+                                background: '#1e293b',
+                                border: '1px solid #334155',
+                                borderRadius: 3,
+                                color: '#fff',
+                                padding: '4px 6px',
+                                fontSize: 11
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="vmix-preset-btn"
+                              style={{ padding: '3px 8px', fontSize: 10, whiteSpace: 'nowrap' }}
+                              onClick={() => {
                                 const ref = parseReference(quickJumpText)
                                 if (ref) {
                                   dispatch({
@@ -689,272 +785,245 @@ function VMixInputCardComponent({
                                   })
                                   setQuickJumpText('')
                                 }
-                              }
-                            }}
-                            style={{
-                              flex: 1,
-                              background: '#1e293b',
-                              border: '1px solid #334155',
-                              borderRadius: 3,
-                              color: '#fff',
-                              padding: '4px 6px',
-                              fontSize: 11
-                            }}
-                          />
+                              }}
+                            >
+                              Go
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Book & Translation Row */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 6, marginBottom: 8 }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>BOOK</label>
+                            <select
+                              value={rawBook}
+                              onChange={(e) => {
+                                const newBook = e.target.value
+                                const maxC = getMaxChapters(newBook)
+                                const safeC = Math.min(curCh, maxC)
+                                const maxVers = getMaxVerses(newBook, safeC)
+                                const safeV = Math.min(curV, maxVers)
+                                dispatch({
+                                  type: 'scripture/setVerse',
+                                  inputId: input.id,
+                                  book: newBook,
+                                  chapter: safeC,
+                                  verse: safeV,
+                                  translation
+                                })
+                              }}
+                              style={{ width: '100%', background: '#1e293b', border: '1px solid #334155', color: '#fff', padding: '3px 4px', borderRadius: 3, fontSize: 11 }}
+                            >
+                              <optgroup label="New Testament">
+                                {BIBLE_CANON.NT.map((b) => (
+                                  <option key={b} value={b}>{b}</option>
+                                ))}
+                              </optgroup>
+                              <optgroup label="Old Testament">
+                                {BIBLE_CANON.OT.map((b) => (
+                                  <option key={b} value={b}>{b}</option>
+                                ))}
+                              </optgroup>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>VERSION</label>
+                            <select
+                              value={translation}
+                              onChange={(e) => {
+                                dispatch({
+                                  type: 'scripture/setVerse',
+                                  inputId: input.id,
+                                  book: rawBook,
+                                  chapter: curCh,
+                                  verse: curV,
+                                  translation: e.target.value
+                                })
+                              }}
+                              style={{ width: '100%', background: '#1e293b', border: '1px solid #334155', color: '#fff', padding: '3px 4px', borderRadius: 3, fontSize: 11 }}
+                            >
+                              <option value="NIV">NIV</option>
+                              <option value="KJV">KJV</option>
+                              <option value="ESV">ESV</option>
+                              <option value="NKJV">NKJV</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Chapter & Verse Steppers */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 8 }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>
+                              CHAPTER (1–{maxCh})
+                            </label>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                              <button
+                                type="button"
+                                className="vmix-card-btn vmix-card-btn--nav"
+                                disabled={curCh <= 1}
+                                onClick={() => {
+                                  dispatch({
+                                    type: 'scripture/setVerse',
+                                    inputId: input.id,
+                                    book: rawBook,
+                                    chapter: Math.max(1, curCh - 1),
+                                    verse: 1,
+                                    translation
+                                  })
+                                }}
+                                style={{ width: 22, height: 22 }}
+                              >
+                                ‹
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={maxCh}
+                                value={curCh}
+                                onChange={(e) => {
+                                  const val = Math.max(1, Math.min(maxCh, Number(e.target.value) || 1))
+                                  const maxVers = getMaxVerses(rawBook, val)
+                                  dispatch({
+                                    type: 'scripture/setVerse',
+                                    inputId: input.id,
+                                    book: rawBook,
+                                    chapter: val,
+                                    verse: Math.min(curV, maxVers),
+                                    translation
+                                  })
+                                }}
+                                style={{ flex: 1, width: 36, textAlign: 'center', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: 3, fontSize: 11, padding: 2 }}
+                              />
+                              <button
+                                type="button"
+                                className="vmix-card-btn vmix-card-btn--nav"
+                                disabled={curCh >= maxCh}
+                                onClick={() => {
+                                  dispatch({
+                                    type: 'scripture/setVerse',
+                                    inputId: input.id,
+                                    book: rawBook,
+                                    chapter: Math.min(maxCh, curCh + 1),
+                                    verse: 1,
+                                    translation
+                                  })
+                                }}
+                                style={{ width: 22, height: 22 }}
+                              >
+                                ›
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>
+                              VERSE (1–{maxV})
+                            </label>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                              <button
+                                type="button"
+                                className="vmix-card-btn vmix-card-btn--nav"
+                                disabled={curV <= 1}
+                                onClick={() => {
+                                  dispatch({
+                                    type: 'scripture/setVerse',
+                                    inputId: input.id,
+                                    book: rawBook,
+                                    chapter: curCh,
+                                    verse: Math.max(1, curV - 1),
+                                    translation
+                                  })
+                                }}
+                                style={{ width: 22, height: 22 }}
+                              >
+                                ‹
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={maxV}
+                                value={curV}
+                                onChange={(e) => {
+                                  const val = Math.max(1, Math.min(maxV, Number(e.target.value) || 1))
+                                  dispatch({
+                                    type: 'scripture/setVerse',
+                                    inputId: input.id,
+                                    book: rawBook,
+                                    chapter: curCh,
+                                    verse: val,
+                                    translation
+                                  })
+                                }}
+                                style={{ flex: 1, width: 36, textAlign: 'center', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: 3, fontSize: 11, padding: 2 }}
+                              />
+                              <button
+                                type="button"
+                                className="vmix-card-btn vmix-card-btn--nav"
+                                disabled={curV >= maxV}
+                                onClick={() => {
+                                  dispatch({
+                                    type: 'scripture/setVerse',
+                                    inputId: input.id,
+                                    book: rawBook,
+                                    chapter: curCh,
+                                    verse: Math.min(maxV, curV + 1),
+                                    translation
+                                  })
+                                }}
+                                style={{ width: 22, height: 22 }}
+                              >
+                                ›
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Live Verse Text Preview */}
+                        <div
+                          style={{
+                            background: '#090d16',
+                            border: '1px solid #1e293b',
+                            borderRadius: 4,
+                            padding: 6,
+                            maxHeight: 70,
+                            overflowY: 'auto',
+                            fontStyle: 'italic',
+                            color: '#cbd5e1',
+                            fontSize: 10,
+                            lineHeight: 1.4,
+                            marginBottom: 8
+                          }}
+                        >
+                          &ldquo;{versePreview}&rdquo;
+                        </div>
+
+                        {/* Bottom Footer Actions */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #1e293b', paddingTop: 6 }}>
                           <button
                             type="button"
                             className="vmix-preset-btn"
-                            style={{ padding: '3px 8px', fontSize: 10, whiteSpace: 'nowrap' }}
+                            style={{ padding: '3px 8px', fontSize: 10 }}
                             onClick={() => {
-                              const ref = parseReference(quickJumpText)
-                              if (ref) {
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: ref.book,
-                                  chapter: ref.chapter,
-                                  verse: ref.verse,
-                                  translation
-                                })
-                                setQuickJumpText('')
-                              }
+                              setShowVersePicker(false)
+                              onOpenSettings(input.id)
                             }}
                           >
-                            Go
+                            ⚙ Bible Settings...
+                          </button>
+                          <button
+                            type="button"
+                            className="vmix-preset-btn"
+                            style={{ padding: '3px 8px', fontSize: 10 }}
+                            onClick={() => setShowVersePicker(false)}
+                          >
+                            Done
                           </button>
                         </div>
                       </div>
-
-                      {/* Book & Translation Row */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 6, marginBottom: 8 }}>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>BOOK</label>
-                          <select
-                            value={rawBook}
-                            onChange={(e) => {
-                              const newBook = e.target.value
-                              const maxC = getMaxChapters(newBook)
-                              const safeC = Math.min(curCh, maxC)
-                              const maxVers = getMaxVerses(newBook, safeC)
-                              const safeV = Math.min(curV, maxVers)
-                              dispatch({
-                                type: 'scripture/setVerse',
-                                inputId: input.id,
-                                book: newBook,
-                                chapter: safeC,
-                                verse: safeV,
-                                translation
-                              })
-                            }}
-                            style={{ width: '100%', background: '#1e293b', border: '1px solid #334155', color: '#fff', padding: '3px 4px', borderRadius: 3, fontSize: 11 }}
-                          >
-                            <optgroup label="New Testament">
-                              {BIBLE_CANON.NT.map((b) => (
-                                <option key={b} value={b}>{b}</option>
-                              ))}
-                            </optgroup>
-                            <optgroup label="Old Testament">
-                              {BIBLE_CANON.OT.map((b) => (
-                                <option key={b} value={b}>{b}</option>
-                              ))}
-                            </optgroup>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>VERSION</label>
-                          <select
-                            value={translation}
-                            onChange={(e) => {
-                              dispatch({
-                                type: 'scripture/setVerse',
-                                inputId: input.id,
-                                book: rawBook,
-                                chapter: curCh,
-                                verse: curV,
-                                translation: e.target.value
-                              })
-                            }}
-                            style={{ width: '100%', background: '#1e293b', border: '1px solid #334155', color: '#fff', padding: '3px 4px', borderRadius: 3, fontSize: 11 }}
-                          >
-                            <option value="NIV">NIV</option>
-                            <option value="KJV">KJV</option>
-                            <option value="ESV">ESV</option>
-                            <option value="NKJV">NKJV</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Chapter & Verse Steppers */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 8 }}>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>
-                            CHAPTER (1–{maxCh})
-                          </label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                            <button
-                              type="button"
-                              className="vmix-card-btn vmix-card-btn--nav"
-                              disabled={curCh <= 1}
-                              onClick={() => {
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: rawBook,
-                                  chapter: Math.max(1, curCh - 1),
-                                  verse: 1,
-                                  translation
-                                })
-                              }}
-                              style={{ width: 22, height: 22 }}
-                            >
-                              ‹
-                            </button>
-                            <input
-                              type="number"
-                              min={1}
-                              max={maxCh}
-                              value={curCh}
-                              onChange={(e) => {
-                                const val = Math.max(1, Math.min(maxCh, Number(e.target.value) || 1))
-                                const maxVers = getMaxVerses(rawBook, val)
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: rawBook,
-                                  chapter: val,
-                                  verse: Math.min(curV, maxVers),
-                                  translation
-                                })
-                              }}
-                              style={{ flex: 1, width: 36, textAlign: 'center', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: 3, fontSize: 11, padding: 2 }}
-                            />
-                            <button
-                              type="button"
-                              className="vmix-card-btn vmix-card-btn--nav"
-                              disabled={curCh >= maxCh}
-                              onClick={() => {
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: rawBook,
-                                  chapter: Math.min(maxCh, curCh + 1),
-                                  verse: 1,
-                                  translation
-                                })
-                              }}
-                              style={{ width: 22, height: 22 }}
-                            >
-                              ›
-                            </button>
-                          </div>
-                        </div>
-
-                        <div>
-                          <label style={{ display: 'block', fontSize: 9, color: '#94a3b8', marginBottom: 2 }}>
-                            VERSE (1–{maxV})
-                          </label>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                            <button
-                              type="button"
-                              className="vmix-card-btn vmix-card-btn--nav"
-                              disabled={curV <= 1}
-                              onClick={() => {
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: rawBook,
-                                  chapter: curCh,
-                                  verse: Math.max(1, curV - 1),
-                                  translation
-                                })
-                              }}
-                              style={{ width: 22, height: 22 }}
-                            >
-                              ‹
-                            </button>
-                            <input
-                              type="number"
-                              min={1}
-                              max={maxV}
-                              value={curV}
-                              onChange={(e) => {
-                                const val = Math.max(1, Math.min(maxV, Number(e.target.value) || 1))
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: rawBook,
-                                  chapter: curCh,
-                                  verse: val,
-                                  translation
-                                })
-                              }}
-                              style={{ flex: 1, width: 36, textAlign: 'center', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: 3, fontSize: 11, padding: 2 }}
-                            />
-                            <button
-                              type="button"
-                              className="vmix-card-btn vmix-card-btn--nav"
-                              disabled={curV >= maxV}
-                              onClick={() => {
-                                dispatch({
-                                  type: 'scripture/setVerse',
-                                  inputId: input.id,
-                                  book: rawBook,
-                                  chapter: curCh,
-                                  verse: Math.min(maxV, curV + 1),
-                                  translation
-                                })
-                              }}
-                              style={{ width: 22, height: 22 }}
-                            >
-                              ›
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Live Verse Text Preview */}
-                      <div
-                        style={{
-                          background: '#090d16',
-                          border: '1px solid #1e293b',
-                          borderRadius: 4,
-                          padding: 6,
-                          maxHeight: 70,
-                          overflowY: 'auto',
-                          fontStyle: 'italic',
-                          color: '#cbd5e1',
-                          fontSize: 10,
-                          lineHeight: 1.4,
-                          marginBottom: 8
-                        }}
-                      >
-                        &ldquo;{versePreview}&rdquo;
-                      </div>
-
-                      {/* Bottom Footer Actions */}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #1e293b', paddingTop: 6 }}>
-                        <button
-                          type="button"
-                          className="vmix-preset-btn"
-                          style={{ padding: '3px 8px', fontSize: 10 }}
-                          onClick={() => {
-                            setShowVersePicker(false)
-                            onOpenSettings(input.id)
-                          }}
-                        >
-                          ⚙ Bible Settings...
-                        </button>
-                        <button
-                          type="button"
-                          className="vmix-preset-btn"
-                          style={{ padding: '3px 8px', fontSize: 10 }}
-                          onClick={() => setShowVersePicker(false)}
-                        >
-                          Done
-                        </button>
-                      </div>
-                    </div>
+                    </div>,
+                    document.body
                   )}
                 </div>
               )
@@ -1120,70 +1189,107 @@ function VMixInputCardComponent({
           </div>
         </div>
       </div>
-      {contextMenu && (
+      {contextMenu && typeof document !== 'undefined' && createPortal(
         <div
-          className="vmix-input-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
+          style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+          onClick={(e) => { e.stopPropagation(); setContextMenu(null) }}
+          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setContextMenu(null) }}
         >
-          <button onClick={() => { handleCardClick(); setContextMenu(null) }}>
-            Send to Preview
-          </button>
-          <button onClick={() => { handleCardDoubleClick(); setContextMenu(null) }}>
-            Cut to Program
-          </button>
-          <button onClick={() => { handleQuickPlay({ stopPropagation: () => undefined } as React.MouseEvent); setContextMenu(null) }}>
-            Quick Play
-          </button>
-          <div className="vmix-input-context-menu__sep" />
-          {input.kind === 'title' && (
+          <div
+            className="vmix-input-context-menu"
+            style={{
+              position: 'fixed',
+              left: Math.min(contextMenu.x, window.innerWidth - 200),
+              top: Math.min(contextMenu.y, window.innerHeight - 300),
+              zIndex: 99999
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <button onClick={() => { handleCardClick(); setContextMenu(null) }}>
+              Send to Preview
+            </button>
+            <button onClick={() => { handleCardDoubleClick(); setContextMenu(null) }}>
+              Cut to Program
+            </button>
+            <button onClick={() => { handleQuickPlay({ stopPropagation: () => undefined } as React.MouseEvent); setContextMenu(null) }}>
+              Quick Play
+            </button>
+            <div className="vmix-input-context-menu__sep" />
+            {input.kind === 'title' && (
+              <button
+                onClick={() => {
+                  onOpenTitleEditor?.(input.id)
+                  setContextMenu(null)
+                }}
+              >
+                Title Editor…
+              </button>
+            )}
+            {(input.kind === 'photos' || Boolean(input.source.photos)) && (
+              <button
+                onClick={() => {
+                  onOpenSlideShowSettings?.(input.id)
+                  setContextMenu(null)
+                }}
+              >
+                SlideShow Settings…
+              </button>
+            )}
             <button
               onClick={() => {
-                onOpenTitleEditor?.(input.id)
+                dispatch({ type: 'input/createVirtual', inputId: input.id })
                 setContextMenu(null)
               }}
             >
-              Title Editor…
+              Create Virtual Input
             </button>
-          )}
-          {(input.kind === 'photos' || Boolean(input.source.photos)) && (
             <button
               onClick={() => {
-                onOpenSlideShowSettings?.(input.id)
+                dispatch({ type: 'input/toggleCollapse', inputId: input.id })
                 setContextMenu(null)
               }}
             >
-              SlideShow Settings…
+              {input.collapsed ? 'Expand Input' : 'Collapse Input'}
             </button>
-          )}
-          <button
-            onClick={() => {
-              dispatch({ type: 'input/createVirtual', inputId: input.id })
-              setContextMenu(null)
-            }}
-          >
-            Create Virtual Input
-          </button>
-          <button
-            onClick={() => {
-              dispatch({ type: 'input/toggleCollapse', inputId: input.id })
-              setContextMenu(null)
-            }}
-          >
-            {input.collapsed ? 'Expand Input' : 'Collapse Input'}
-          </button>
-          <div className="vmix-input-context-menu__sep" />
-          <button onClick={() => { onOpenSettings(input.id); setContextMenu(null) }}>
-            Input Settings…
-          </button>
-          <button onClick={takeSnapshot} disabled={!canvasRef.current}>
-            Take Snapshot (PNG)
-          </button>
-          <button onClick={() => { pushClosedInput(input); dispatch({ type: 'input/remove', inputId: input.id }); setContextMenu(null) }}>
-            Close Input
-          </button>
-        </div>
+            <div className="vmix-input-context-menu__sep" />
+            {input.source.filePath && (
+              <button
+                onClick={async () => {
+                  setContextMenu(null)
+                  try {
+                    const newPath = await window.openmix?.pickFile?.({
+                      title: `Relink ${input.name}`,
+                      filters: [{ name: 'Media Files', extensions: ['mp4', 'mov', 'mkv', 'avi', 'webm', 'ts', 'mp3', 'wav', 'aac', 'flac', 'png', 'jpg'] }]
+                    })
+                    if (newPath) {
+                      const fileName = newPath.split(/[/\\]/).pop() || input.name
+                      dispatch({
+                        type: 'input/patch',
+                        inputId: input.id,
+                        patch: { source: { ...input.source, filePath: newPath }, name: fileName }
+                      })
+                    }
+                  } catch {
+                    // Cancelled
+                  }
+                }}
+              >
+                Relink File…
+              </button>
+            )}
+            <button onClick={() => { onOpenSettings(input.id); setContextMenu(null) }}>
+              Input Settings…
+            </button>
+            <button onClick={takeSnapshot} disabled={!canvasRef.current}>
+              Take Snapshot (PNG)
+            </button>
+            <button onClick={() => { pushClosedInput(input); dispatch({ type: 'input/remove', inputId: input.id }); setContextMenu(null) }}>
+              Close Input
+            </button>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   )

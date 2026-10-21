@@ -9,15 +9,22 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdir, stat } from 'node:fs/promises'
+import { existsSync, statSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdir, stat, writeFile, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { EncoderInfo, ProcessStatus } from '@shared/types'
 
 export type { EncoderInfo, ProcessStatus }
 
 /** Hardware encoders, best first. `libx264` is the software fallback. */
-export const H264_PREFERENCE = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264'] as const
+export const H264_PREFERENCE = [
+  'h264_nvenc',
+  'h264_qsv',
+  'h264_videotoolbox',
+  'h264_vaapi',
+  'h264_amf',
+  'libx264'
+] as const
 
 /** Parse `ffmpeg -encoders` output. */
 export function parseEncoders(output: string): string[] {
@@ -25,10 +32,14 @@ export function parseEncoders(output: string): string[] {
   for (const line of output.split(/\r?\n/)) {
     // Rows look like: " V....D h264_nvenc           NVIDIA NVENC H.264 encoder"
     // The header legend (" V..... = Video") also matches a naive pattern, so the
-    // captured token must look like an encoder name.
+    // captured token must look like an encoder name — and that name may contain a
+    // hyphen: `libvpx-vp9`, `libaom-av1`, `libvpx-vp9` are real encoders. An
+    // earlier `[A-Za-z0-9_]+` filter silently dropped every hyphenated name, so
+    // the app told operators that a full ffmpeg build "lacks libvpx-vp9" and
+    // refused to record WebM at all.
     const match = /^\s*[A-Z.]{6}\s+(\S+)\s/.exec(line)
     const name = match?.[1]
-    if (name && /^[A-Za-z0-9_]+$/.test(name)) names.push(name)
+    if (name && /^[A-Za-z0-9_.-]+$/.test(name)) names.push(name)
   }
   return names
 }
@@ -66,6 +77,12 @@ export interface RecordCommandOptions {
   useHardwareEncoder?: boolean
   faultTolerant?: boolean
   profile?: string
+  /** Roll / split recording every N minutes (0 or undefined = disabled) */
+  splitMinutes?: number
+  /** Record multi-track isolated audio into the container */
+  multiTrackAudio?: boolean
+  /** Auto-remux to standard MP4 after recording finishes */
+  autoRemuxMp4?: boolean
   /** Hardware encoders proven by a real test encode; others fall back to software. */
   verifiedEncoders?: string[]
 }
@@ -284,6 +301,12 @@ export function audioCodecFor(container: string, requested?: string): AudioName 
       return 'wmav2'
     case 'wav':
       return codec === 'pcm_s24le' ? 'pcm_s24le' : 'pcm_s16le'
+    // QuickTime carries uncompressed PCM happily, and the Record Setup UI offers
+    // MOV (and vMix AVI) specifically as "uncompressed PCM audio". Mapping it to
+    // AAC here silently broke that promise: the operator asked for PCM and the
+    // file came back with a lossy AAC track.
+    case 'mov':
+      return codec === 'libopus' || codec === 'wmav2' ? 'aac' : codec
     case 'avi':
       return codec === 'aac' || codec === 'libopus' ? 'libmp3lame' : codec
     case 'mp4':
@@ -291,9 +314,9 @@ export function audioCodecFor(container: string, requested?: string): AudioName 
     case 'ts':
       // AAC or MP3 only; Opus/PCM/WMA are not reliably muxable here.
       return codec === 'libmp3lame' ? codec : 'aac'
-    case 'mov':
     case 'flv':
-      return codec === 'aac' || codec === 'libmp3lame' ? (container === 'mov' ? 'aac' : codec) : 'aac'
+      // FLV (RTMP) carries AAC or MP3, never Opus or PCM.
+      return codec === 'libmp3lame' ? codec : 'aac'
     case 'mkv':
     case 'mka':
       return codec === 'wmav2' ? 'aac' : codec
@@ -333,7 +356,7 @@ export function collectEncoders(args: string[]): string[] {
 const COPY_CONTAINERS = ['mp4', 'mov', 'mkv', 'ts', 'avi']
 
 /** Hardware encoders are only used when a real test encode proved they work. */
-const isHardware = (name: string): boolean => /_(nvenc|qsv|amf)$/.test(name)
+const isHardware = (name: string): boolean => /_(nvenc|qsv|amf|vaapi|videotoolbox)$/.test(name)
 
 export function resolveEncoder(
   requestedCodec: string | null | undefined,
@@ -427,8 +450,15 @@ export function buildRecordArgs(options: RecordCommandOptions): string[] {
     '-hide_banner',
     '-loglevel',
     'error',
+    // The recorder's input is a live MediaRecorder feed: it arrives in bursts and
+    // can repeat timestamps, which muxers reject ("non monotonically increasing
+    // dts") and which wreck the ASF index badly enough that a WMV recording came
+    // out as a 0.02-second file. Arrival time is the one clock that is always
+    // monotonic for a live source.
     '-fflags',
     '+genpts',
+    '-use_wallclock_as_timestamps',
+    '1',
     '-probesize',
     '10M',
     '-analyzeduration',
@@ -465,7 +495,11 @@ export function buildRecordArgs(options: RecordCommandOptions): string[] {
     args.push('-vf', evenScale(options.width as number, options.height as number))
   }
   if (hasFpsChange) {
-    args.push('-r', String(options.fps))
+    // Constant rate with an explicit target: ffmpeg then regenerates output
+    // timestamps instead of passing the live feed's duplicates through.
+    args.push('-fps_mode', 'cfr', '-r', String(options.fps))
+  } else {
+    args.push('-fps_mode', 'cfr')
   }
 
   if (!requiresReencode && options.videoIsH264) {
@@ -505,7 +539,29 @@ export function buildRecordArgs(options: RecordCommandOptions): string[] {
     }
   }
 
-  args.push('-y', options.outputPath)
+  if (options.multiTrackAudio && !isVideoOnly && !isAudioOnly) {
+    // Duplicate audio stream as second track for isolated editing workflow
+    args.push('-map', '0:v', '-map', '0:a:0', '-map', '0:a:0')
+  }
+
+  if (options.splitMinutes && options.splitMinutes > 0) {
+    const dot = options.outputPath.lastIndexOf('.')
+    const base = dot > 0 ? options.outputPath.slice(0, dot) : options.outputPath
+    const ext = dot > 0 ? options.outputPath.slice(dot) : `.${container}`
+    const segmentPattern = options.outputPath.includes('%') ? options.outputPath : `${base}_%03d${ext}`
+    args.push(
+      '-f',
+      'segment',
+      '-segment_time',
+      String(options.splitMinutes * 60),
+      '-reset_timestamps',
+      '1',
+      '-y',
+      segmentPattern
+    )
+  } else {
+    args.push('-y', options.outputPath)
+  }
 
   if (trackMode === 'video_audio_separate' && options.separateAudioPath) {
     args.push('-vn')
@@ -560,6 +616,9 @@ export function buildStreamArgs(options: StreamCommandOptions): string[] {
     'warning',
     '-fflags',
     '+genpts',
+    // Same live feed as the recorder: arrival timestamps keep the muxer happy.
+    '-use_wallclock_as_timestamps',
+    '1',
     '-probesize',
     '5M',
     '-analyzeduration',
@@ -578,6 +637,7 @@ export function buildStreamArgs(options: StreamCommandOptions): string[] {
     args.push('-vf', evenScale(options.width, options.height))
   }
   args.push('-r', String(fps))
+  args.push('-fps_mode', 'cfr')
 
   const raw = options.useHardwareEncoder === false ? 'libx264' : options.encoder
   let chosen = resolveEncoder(options.videoCodec, raw, options.verifiedEncoders)
@@ -633,6 +693,135 @@ export function destination(url: string, streamKey: string): string {
   }
   if (lower.startsWith('udp://')) return base
   return `${base}/${key}`
+}
+
+export interface MultiStreamDestination {
+  id?: number | string
+  url: string
+  streamKey: string
+}
+
+/**
+ * "Encode once, send many": encodes a single video/audio track using GPU or CPU
+ * hardware and fans it out to multiple RTMP/RTMPS/SRT endpoints simultaneously
+ * via FFmpeg's tee muxer. If one destination disconnects, [onfail=ignore] ensures
+ * the remaining streams continue without dropping.
+ */
+export function buildMultiStreamArgs(
+  options: StreamCommandOptions,
+  targets: MultiStreamDestination[]
+): string[] {
+  if (targets.length === 0) {
+    return buildStreamArgs(options)
+  }
+  if (targets.length === 1) {
+    const single = targets[0]!
+    return buildStreamArgs({
+      ...options,
+      url: single.url,
+      streamKey: single.streamKey
+    })
+  }
+
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'warning',
+    '-fflags',
+    '+genpts',
+    '-use_wallclock_as_timestamps',
+    '1',
+    '-probesize',
+    '5M',
+    '-analyzeduration',
+    '2M',
+    '-f',
+    'matroska',
+    '-i',
+    'pipe:0'
+  ]
+
+  const fps = options.fps && options.fps > 0 ? options.fps : 30
+  if (options.width && options.height) {
+    args.push('-vf', evenScale(options.width, options.height))
+  }
+  args.push('-r', String(fps))
+  args.push('-fps_mode', 'cfr')
+
+  const raw = options.useHardwareEncoder === false ? 'libx264' : options.encoder
+  let chosen = resolveEncoder(options.videoCodec, raw, options.verifiedEncoders)
+  const isH264Enc = chosen === 'libx264' || chosen.startsWith('h264_')
+  if (!isH264Enc) {
+    chosen = resolveEncoder('h264', raw, options.verifiedEncoders)
+  }
+
+  const vBitrate = options.videoBitrateKbps ?? 4500
+  args.push(
+    '-c:v',
+    chosen,
+    ...videoEncoderArgs(chosen, { kbps: vBitrate, preset: options.encoderPreset, live: true }),
+    ...h264Profile(chosen, options.profile)
+  )
+
+  const keyframeIntervalSec = options.keyframeIntervalSec ?? 2
+  const gop = Math.max(1, Math.round(fps * keyframeIntervalSec))
+  args.push('-g', String(gop), '-keyint_min', String(gop))
+
+  args.push(
+    ...audioArgs(
+      'flv',
+      options.audioCodec ?? 'aac',
+      options.audioBitrateKbps ?? 160,
+      options.audioSampleRate ?? 48000,
+      true
+    )
+  )
+
+  args.push('-f', 'tee', '-map', '0:v', '-map', '0:a')
+
+  const teeOutputs = targets.map((t) => {
+    const dest = destination(t.url, t.streamKey)
+    const lower = t.url.trim().toLowerCase()
+    if (lower.startsWith('srt://') || lower.startsWith('udp://')) {
+      return `[f=mpegts:onfail=ignore]${dest}`
+    }
+    return `[f=flv:onfail=ignore:flvflags=no_duration_filesize]${dest}`
+  })
+
+  args.push(teeOutputs.join('|'))
+  return args
+}
+
+export function estimateStreamingBandwidth(
+  channels: Array<{ videoBitrate: number; audioBitrate: number; enabled?: boolean }>
+): import('../shared/bridge').BandwidthEstimate {
+  const active = channels.filter((c) => c.enabled !== false)
+  const totalVideo = active.reduce((sum, c) => sum + (c.videoBitrate || 0), 0)
+  const totalAudio = active.reduce((sum, c) => sum + (c.audioBitrate || 0), 0)
+  const totalKbps = totalVideo + totalAudio
+  const totalMbps = Math.round((totalKbps / 1000) * 10) / 10
+  const recommendedUploadMbps = Math.round(totalMbps * 1.5 * 10) / 10
+
+  let status: 'safe' | 'warning' | 'critical' = 'safe'
+  let warningNote: string | undefined
+
+  if (totalMbps > 20) {
+    status = 'critical'
+    warningNote = `High streaming bandwidth required (~${totalMbps} Mbps). Requires a dedicated gigabit uplink.`
+  } else if (totalMbps > 10) {
+    status = 'warning'
+    warningNote = `Moderate streaming bandwidth required (~${totalMbps} Mbps). Recommended uplink: ${recommendedUploadMbps} Mbps.`
+  }
+
+  return {
+    totalVideoBitrateKbps: totalVideo,
+    totalAudioBitrateKbps: totalAudio,
+    totalBitrateKbps: totalKbps,
+    totalBitrateMbps: totalMbps,
+    recommendedUploadMbps,
+    status,
+    warningNote
+  }
 }
 
 /* ------------------------------------------------------------ process runner */
@@ -823,8 +1012,23 @@ export function candidateFfmpegPaths(): string[] {
     if (localAppData) {
       candidates.push(join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'))
     }
+  } else if (process.platform === 'darwin') {
+    candidates.push('/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg')
+  } else if (process.platform === 'linux') {
+    candidates.push('/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg')
   }
   return candidates
+}
+
+/** Quickly locate a working ffmpeg binary on the host machine. */
+export async function findFfmpeg(): Promise<string | null> {
+  for (const candidate of candidateFfmpegPaths()) {
+    const path = candidate === 'ffmpeg' ? candidate : existsSync(candidate) ? candidate : null
+    if (!path) continue
+    const result = await runCapture(path, ['-hide_banner', '-version'], 3000)
+    if (result.ok) return path
+  }
+  return null
 }
 
 /**
@@ -855,34 +1059,94 @@ export async function verifyEncoder(ffmpegPath: string, encoder: string): Promis
   return result.ok
 }
 
-/** Locate ffmpeg and interrogate its encoders. */
-export async function detectEncoders(): Promise<EncoderInfo> {
-  for (const candidate of candidateFfmpegPaths()) {
-    const path = candidate === 'ffmpeg' ? candidate : existsSync(candidate) ? candidate : null
-    if (!path) continue
-    const result = await runCapture(path, ['-hide_banner', '-encoders'])
-    if (!result.ok) continue
-    const version = await runCapture(path, ['-hide_banner', '-version'])
-    const available = parseEncoders(result.stdout)
-    const hardwareCandidates = available.filter((name) =>
-      /^(h264|hevc|av1)_(nvenc|qsv|amf)$/.test(name)
-    )
-    const checks = await Promise.all(
-      hardwareCandidates.map(async (name) => ((await verifyEncoder(path, name)) ? name : null))
-    )
-    const verified = checks.filter((name): name is string => name !== null)
-    const usable = available.filter((name) => !isHardware(name) || verified.includes(name))
-    const chosen = chooseEncoder(usable)
-    return {
-      available,
-      verified,
-      preferred: chosen.name,
-      hardware: chosen.hardware,
-      ffmpegPath: path,
-      version: version.ok ? (version.stdout.split(/\r?\n/)[0] ?? null) : null
+let runningDetectionPromise: Promise<EncoderInfo> | null = null
+
+/** Locate ffmpeg and interrogate its encoders. Supports disk caching and in-flight deduplication. */
+export async function detectEncoders(cacheFilePath?: string): Promise<EncoderInfo> {
+  if (runningDetectionPromise) return runningDetectionPromise
+
+  runningDetectionPromise = (async (): Promise<EncoderInfo> => {
+    for (const candidate of candidateFfmpegPaths()) {
+      const path = candidate === 'ffmpeg' ? candidate : existsSync(candidate) ? candidate : null
+      if (!path) continue
+
+      // Check on-disk cache first to make startup instantaneous
+      let mtimeMs = 0
+      let size = 0
+      try {
+        if (path !== 'ffmpeg') {
+          const s = statSync(path)
+          mtimeMs = s.mtimeMs
+          size = s.size
+        }
+      } catch {
+        // Continue with detection
+      }
+
+      if (cacheFilePath && existsSync(cacheFilePath)) {
+        try {
+          const raw = readFileSync(cacheFilePath, 'utf8')
+          const cached = JSON.parse(raw) as {
+            ffmpegPath: string
+            mtimeMs: number
+            size: number
+            encoderInfo: EncoderInfo
+          }
+          if (
+            cached &&
+            cached.ffmpegPath === path &&
+            (path === 'ffmpeg' || (cached.mtimeMs === mtimeMs && cached.size === size)) &&
+            cached.encoderInfo
+          ) {
+            return cached.encoderInfo
+          }
+        } catch {
+          // Cache invalid or corrupt, proceed with live probe
+        }
+      }
+
+      const result = await runCapture(path, ['-hide_banner', '-encoders'], 5000)
+      if (!result.ok) continue
+      const version = await runCapture(path, ['-hide_banner', '-version'], 3000)
+      const available = parseEncoders(result.stdout)
+      const hardwareCandidates = available.filter((name) =>
+        /^(h264|hevc|av1)_(nvenc|qsv|amf|vaapi|videotoolbox)$/.test(name)
+      )
+      const checks = await Promise.all(
+        hardwareCandidates.map(async (name) => ((await verifyEncoder(path, name)) ? name : null))
+      )
+      const verified = checks.filter((name): name is string => name !== null)
+      const usable = available.filter((name) => !isHardware(name) || verified.includes(name))
+      const chosen = chooseEncoder(usable)
+      const encoderInfo: EncoderInfo = {
+        available,
+        verified,
+        preferred: chosen.name,
+        hardware: chosen.hardware,
+        ffmpegPath: path,
+        version: version.ok ? (version.stdout.split(/\r?\n/)[0] ?? null) : null
+      }
+
+      if (cacheFilePath) {
+        try {
+          writeFileSync(
+            cacheFilePath,
+            JSON.stringify({ ffmpegPath: path, mtimeMs, size, encoderInfo }, null, 2),
+            'utf8'
+          )
+        } catch {
+          // Cache write error is non-fatal
+        }
+      }
+
+      return encoderInfo
     }
-  }
-  return { available: [], verified: [], preferred: 'libx264', hardware: false, ffmpegPath: null, version: null }
+    return { available: [], verified: [], preferred: 'libx264', hardware: false, ffmpegPath: null, version: null }
+  })().finally(() => {
+    runningDetectionPromise = null
+  })
+
+  return runningDetectionPromise
 }
 
 interface CaptureResult {
@@ -973,4 +1237,143 @@ export async function fileSizeBytes(path: string): Promise<number | null> {
 
 export function ensureParentDirectory(filePath: string): Promise<void> {
   return ensureDirectory(dirname(filePath))
+}
+
+/* ----------------------------------------------------------- path validation */
+
+/**
+ * Result of a writability probe for a directory.
+ *
+ * Used by the recording pipeline and exposed to the renderer so the UI can warn
+ * the operator *before* they press Record: "that folder is on a CFA-protected
+ * location and ffmpeg will be denied" is far better discovered at setup time
+ * than by an empty file on the operator's desktop.
+ */
+export interface DirectoryProbe {
+  /** Whether files can be created and unlinked in `dir`. */
+  writable: boolean
+  /** Whether the directory existed before this probe ran. */
+  existed: boolean
+  /**
+   * One-line human reason the probe failed; `undefined` when `writable` is true.
+   * Stable English so the renderer can surface it verbatim in toasts.
+   */
+  error?: string
+  /**
+   * The error thrown by `writeFile`/`unlink`, when debugging matters. Not part
+   * of the contract — log it, do not localise from it.
+   */
+  cause?: string
+}
+
+/**
+ * Decide whether `dir` is a usable destination for an ffmpeg output file.
+ *
+ * A real write+unlink is the only reliable test: Windows Controlled Folder
+ * Access permits `mkdir` inside `Documents`/`Videos`/`Desktop` and then silently
+ * blocks the first file write from an unsigned binary, so a stat-only check
+ * returns a folder that ffmpeg cannot touch. The probe file is created with a
+ * randomised name so two probes never collide.
+ */
+export async function probeDirectoryWritable(dir: string): Promise<DirectoryProbe> {
+  if (typeof dir !== 'string' || dir.trim().length === 0) {
+    return { writable: false, existed: false, error: 'No folder was given.' }
+  }
+  const trimmed = dir.trim()
+  const existed = existsSync(trimmed)
+  if (!existed) {
+    return { writable: false, existed: false, error: `Folder does not exist: ${trimmed}` }
+  }
+  let stat
+  try {
+    stat = statSync(trimmed)
+  } catch (cause) {
+    return { writable: false, existed: true, error: `Cannot inspect ${trimmed}.`, cause: errorMessage(cause) }
+  }
+  if (!stat.isDirectory()) {
+    return { writable: false, existed: true, error: `${trimmed} is not a folder.` }
+  }
+  const probeFile = join(trimmed, `.openmix_probe_${Date.now()}_${Math.random().toString(36).slice(2)}.tmp`)
+  try {
+    await writeFile(probeFile, 'probe')
+    await unlink(probeFile).catch(() => undefined)
+    return { writable: true, existed: true }
+  } catch (cause) {
+    return {
+      writable: false,
+      existed: true,
+      // The plain-English hint names the most common real cause (Defender
+      // Controlled Folder Access) without making it the only one — the actual
+      // OS error code is preserved in `cause` for support.
+      error: `${trimmed} cannot be written to by ffmpeg. On Windows this usually means Controlled Folder Access (Ransomware Protection) is blocking the path, or the drive is read-only.`,
+      cause: errorMessage(cause)
+    }
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/* ------------------------------------------------------------ stream errors */
+
+/**
+ * Match ffmpeg's failure modes for live RTMP/SRT/UDP pushes against a friendly
+ * summary the renderer can show verbatim. Anything we don't recognise falls
+ * back to the raw ffmpeg tail, so the operator always has the truth.
+ */
+export interface StreamFailure {
+  /** Short headline for a toast or banner. */
+  title: string
+  /** Actionable sentence — what to check / change. */
+  hint: string
+}
+
+const STREAM_FAILURE_PATTERNS: Array<{ test: RegExp; failure: StreamFailure }> = [
+  {
+    test: /Connection refused/i,
+    failure: { title: 'Ingest server refused the connection', hint: 'Check the RTMP/SRT URL and that the server is running and reachable from this machine.' }
+  },
+  {
+    test: /No route to host|Network is unreachable|getaddrinfo|Could not resolve host|Name or service not known/i,
+    failure: { title: 'Cannot reach the stream server', hint: "Check the URL hostname and this machine's network connection. DNS lookups for the host must resolve from here." }
+  },
+  {
+    test: /Connection timed out|Connection timeout/i,
+    failure: { title: 'Stream server timed out', hint: 'The server accepted the TCP handshake but did not answer in time. A firewall, VPN, or ingest outage can cause this.' }
+  },
+  {
+    test: /SSL|tlsv1|certificate|handshake failure/i,
+    failure: { title: 'TLS handshake with the ingest failed', hint: 'For rtmps:// URLs, verify the certificate is trusted and the port (usually 443) is open.' }
+  },
+  {
+    test: /Invalid stream key|stream key|publish rejected|not authorized|Unauthorized/i,
+    failure: { title: 'The stream was rejected by the server', hint: 'The stream key is wrong, expired, or revoked. Re-copy it from the streaming service and re-enter it in Stream Settings.' }
+  },
+  {
+    test: /Server error|internal error|publish faulted/i,
+    failure: { title: 'The ingest server reported an error', hint: 'This is on the server side. Wait a minute and try again, or switch to a backup destination.' }
+  }
+]
+
+/**
+ * Translate ffmpeg's stderr tail into a one-line + one-sentence failure.
+ *
+ * Prefers specific patterns over a generic "ffmpeg failed" message, but always
+ * falls back to the raw tail when nothing matches, so the user keeps the
+ * authoritative source.
+ */
+export function summariseStreamFailure(stderrTail: string[]): StreamFailure {
+  const joined = stderrTail.join('\n')
+  for (const { test, failure } of STREAM_FAILURE_PATTERNS) {
+    if (test.test(joined)) return failure
+  }
+  const lastLines = stderrTail.filter((l) => l.trim()).slice(-3).join(' ').trim()
+  if (lastLines) {
+    return {
+      title: 'ffmpeg could not start the stream',
+      hint: lastLines.length > 240 ? `${lastLines.slice(0, 240)}…` : lastLines
+    }
+  }
+  return { title: 'ffmpeg could not start the stream', hint: 'Check the URL, stream key, and that this machine can reach the ingest server.' }
 }

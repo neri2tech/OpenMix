@@ -9,7 +9,6 @@ import { DEFAULT_SHORTCUTS, formatChord } from '@engine/shortcuts'
 import type { Action } from '../state/reducer'
 import {
   IconMonitor,
-  IconRecord,
   IconRadio,
   IconVolumeMax,
   IconSettings,
@@ -26,6 +25,7 @@ import {
 } from './icons/UntitledIcons'
 import { DraggableModalWindow } from './DraggableModalWindow'
 import { PanelDivider } from './PanelDivider'
+import { notify } from './VMixNotificationToast'
 
 export type SettingsModalTab =
   | 'display'
@@ -33,8 +33,6 @@ export type SettingsModalTab =
   | 'options'
   | 'performance'
   | 'decoders'
-  | 'record'
-  | 'stream'
   | 'audio'
   | 'overlays'
   | 'webcontroller'
@@ -47,10 +45,9 @@ const resolveTab = (t?: string): SettingsModalTab => {
   if (t === 'outputs' || t === 'output' || t === 'ndi' || t === 'srt') return 'outputs'
   if (t === 'display') return 'display'
   if (t === 'options' || t === 'general') return 'options'
-  if (t === 'performance' || t === 'gpu') return 'performance'
+  if (t === 'performance' || t === 'gpu' || t === 'record') return 'performance'
   if (t === 'decoders' || t === 'decoder') return 'decoders'
-  if (t === 'record' || t === 'playlist') return 'record'
-  if (t === 'stream') return 'stream'
+  if (t === 'stream') return 'outputs'
   if (t === 'audio') return 'audio'
   if (t === 'overlays' || t === 'overlay') return 'overlays'
   if (t === 'webcontroller' || t === 'web') return 'webcontroller'
@@ -72,19 +69,47 @@ export function VMixSettingsModal({
   initialTab = 'display',
   state,
   dispatch,
-  onClose
+  onClose,
+  onOpenRecordingSetup,
+  onOpenStreamingSettings
 }: {
   initialTab?: string
   state: ProjectState
   dispatch: React.Dispatch<Action>
   onClose: () => void
+  onOpenRecordingSetup?: () => void
+  onOpenStreamingSettings?: () => void
 }): React.JSX.Element {
+  useEffect(() => {
+    if (initialTab === 'record') {
+      onClose()
+      onOpenRecordingSetup?.()
+    } else if (initialTab === 'stream') {
+      onClose()
+      onOpenStreamingSettings?.()
+    }
+  }, [initialTab, onClose, onOpenRecordingSetup, onOpenStreamingSettings])
+
   const [tab, setTab] = useState<SettingsModalTab>(resolveTab(initialTab))
   const [streamChannelTab, setStreamChannelTab] = useState<number>(1)
+  const streamChannels = state.streams ?? defaultStreamChannels(state.stream)
+  const currentChannel = streamChannels.find((c) => c.id === streamChannelTab) ?? streamChannels[0]!
+  const [showStreamKey, setShowStreamKey] = useState(false)
+
+  const handlePickDirectory = async (): Promise<void> => {
+    const dir = await window.openmix.pickDirectory({
+      title: 'Select Recordings Folder',
+      defaultPath: state.record.outputPath || ''
+    })
+    if (dir) {
+      dispatch({ type: 'record/set', settings: { outputPath: dir } })
+      void window.openmix.setRecordingsDir?.(dir).catch(() => undefined)
+    }
+  }
+
   const [selectedOverlayChannel, setSelectedOverlayChannel] = useState<number>(1)
   const [availableDisplays, setAvailableDisplays] = useState<FullscreenDisplay[]>([])
   const [webStatus, setWebStatus] = useState<import('@shared/bridge').WebControllerStatus | null>(null)
-  const [showStreamKey, setShowStreamKey] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     if (typeof localStorage !== 'undefined') {
       const saved = localStorage.getItem('openmix_panel_settings_sidebar_width')
@@ -196,18 +221,96 @@ export function VMixSettingsModal({
     }).catch(() => undefined)
   }, [])
 
-  const handlePickDirectory = async (): Promise<void> => {
-    const dir = await window.openmix.pickDirectory({
-      title: 'Select Recordings Folder',
-      defaultPath: state.record.outputPath || ''
-    })
-    if (dir) {
-      dispatch({ type: 'record/set', settings: { outputPath: dir } })
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null)
+  const handleCheckUpdates = async (): Promise<void> => {
+    setCheckingUpdate(true)
+    setUpdateStatus(null)
+    try {
+      const res = await window.openmix.checkUpdates()
+      if (res.hasUpdate) {
+        setUpdateStatus(`A new version (${res.latestVersion}) is available!`)
+        notify({
+          type: 'info',
+          title: 'Update Available',
+          message: `OpenMix ${res.latestVersion} is available.`,
+          actionLabel: 'View Release',
+          onAction: () => {
+            if (res.releaseUrl) window.open(res.releaseUrl, '_blank')
+          }
+        })
+      } else if (res.error) {
+        setUpdateStatus(`Could not check updates: ${res.error}`)
+      } else {
+        setUpdateStatus(`OpenMix is up to date (v${res.currentVersion}).`)
+        notify({
+          type: 'success',
+          title: 'Up to Date',
+          message: `You are running the latest version of OpenMix (v${res.currentVersion}).`
+        })
+      }
+    } catch {
+      setUpdateStatus('Failed to check updates.')
+    } finally {
+      setCheckingUpdate(false)
     }
   }
 
-  const streamChannels = state.streams ?? defaultStreamChannels(state.stream)
-  const currentChannel = streamChannels.find((c) => c.id === streamChannelTab) ?? streamChannels[0]!
+  const [copyingDiag, setCopyingDiag] = useState(false)
+  const handleCopyDiagnostics = async (): Promise<void> => {
+    setCopyingDiag(true)
+    try {
+      const diag = await window.openmix?.getDiagnostics?.()
+      if (diag) {
+        const text = [
+          `=== OpenMix Diagnostics ===`,
+          `App Version: ${diag.appVersion}`,
+          `OS: ${diag.os} (${diag.platform} ${diag.arch})`,
+          `CPU: ${diag.cpuModel}`,
+          `Memory: ${diag.freeMemoryGb} GB free / ${diag.totalMemoryGb} GB total`,
+          `Uptime: ${diag.uptimeSeconds}s`,
+          `Active Encoders: ${diag.activeEncoders.join(', ') || 'None'}`,
+          `\n=== Recent Log Output (Sanitized) ===`,
+          ...diag.recentLogs
+        ].join('\n')
+        await navigator.clipboard.writeText(text)
+        notify({
+          type: 'success',
+          title: 'Diagnostics Copied',
+          message: 'Sanitized system diagnostic report copied to clipboard.'
+        })
+      }
+    } catch {
+      notify({
+        type: 'error',
+        title: 'Diagnostics Error',
+        message: 'Failed generating diagnostic report.'
+      })
+    } finally {
+      setCopyingDiag(false)
+    }
+  }
+
+  const handleExportClean = async (): Promise<void> => {
+    try {
+      const res = await window.openmix?.exportCleanProject?.(state)
+      if (res?.ok && res.path) {
+        notify({
+          type: 'success',
+          title: 'Clean Project Exported',
+          message: `Saved to ${res.path.split(/[/\\]/).pop()} (all stream keys and personal paths stripped).`,
+          actionLabel: 'Show in Folder',
+          onAction: () => {
+            window.openmix?.revealInFolder?.(res.path!)
+          }
+        })
+      } else {
+        notify({ type: 'error', title: 'Export Failed', message: res?.error || 'Could not export project.' })
+      }
+    } catch (err) {
+      notify({ type: 'error', title: 'Export Error', message: String(err) })
+    }
+  }
 
   return (
     <DraggableModalWindow
@@ -262,18 +365,6 @@ export function VMixSettingsModal({
             onClick={() => setTab('decoders')}
           >
             <IconGrid size={14} style={{ marginRight: 6 }} /> Decoders
-          </button>
-          <button
-            className={`vmix-settings-tab ${tab === 'record' ? 'is-active' : ''}`}
-            onClick={() => setTab('record')}
-          >
-            <IconRecord size={14} style={{ marginRight: 6 }} /> Recording
-          </button>
-          <button
-            className={`vmix-settings-tab ${tab === 'stream' ? 'is-active' : ''}`}
-            onClick={() => setTab('stream')}
-          >
-            <IconRadio size={14} style={{ marginRight: 6 }} /> Streaming
           </button>
           <button
             className={`vmix-settings-tab ${tab === 'audio' ? 'is-active' : ''}`}
@@ -978,7 +1069,31 @@ export function VMixSettingsModal({
               </div>
             )}
 
-            {tab === 'record' && (
+            {((tab as string) === 'record' || (tab as string) === 'stream') && (
+              <div className="vmix-control-card" style={{ padding: 24, textAlign: 'center' }}>
+                <h3 className="vmix-section-heading" style={{ marginBottom: 12 }}>
+                  {(tab as string) === 'record' ? 'Recording Setup' : 'Streaming Settings'}
+                </h3>
+                <p style={{ color: '#94a3b8', fontSize: 13, marginBottom: 16 }}>
+                  {(tab as string) === 'record'
+                    ? 'Recording configuration is managed in the dedicated Recording Setup dialog.'
+                    : 'Multi-channel streaming is managed in the dedicated Streaming Settings dialog.'}
+                </p>
+                <button
+                  className="vmix-dialog-btn vmix-dialog-btn--primary"
+                  style={{ padding: '8px 18px', fontSize: 13 }}
+                  onClick={() => {
+                    onClose()
+                    if ((tab as string) === 'record') onOpenRecordingSetup?.()
+                    else onOpenStreamingSettings?.()
+                  }}
+                >
+                  {(tab as string) === 'record' ? 'Open Recording Setup' : 'Open Streaming Settings'}
+                </button>
+              </div>
+            )}
+
+            {false && (
               <div>
                 <h3 className="vmix-section-heading">Recording Destination & Quality</h3>
                 
@@ -1358,7 +1473,7 @@ export function VMixSettingsModal({
               </div>
             )}
 
-            {tab === 'stream' && (
+            {false && (
               <div>
                 <h3 className="vmix-section-heading">Multi-Channel Live Streaming (Channels 1–5)</h3>
                 
@@ -2764,24 +2879,60 @@ export function VMixSettingsModal({
 
             {tab === 'about' && (
               <div>
-                <h3 className="vmix-section-heading">OpenMix — vMix 23 Experience for Windows</h3>
+                <h3 className="vmix-section-heading">About OpenMix Live Video Production Switcher</h3>
                 
                 <div className="vmix-control-card" style={{ marginBottom: 14 }}>
-                  <div className="vmix-control-card__header">
-                    <strong>OpenMix Live Production Suite</strong>
-                    <span className="vmix-badge vmix-badge--pgm" style={{ fontSize: 10 }}>PRO EDITION</span>
+                  <div className="vmix-control-card__header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong>OpenMix Studio</strong>
+                    <span className="vmix-badge vmix-badge--pgm" style={{ fontSize: 10 }}>GPL-3.0 OPEN SOURCE</span>
                   </div>
                   <div className="vmix-control-card__body">
                     <p style={{ margin: '0 0 10px', fontSize: 12, color: '#e2e8f0' }}>
-                      <strong>OpenMix</strong> is a high-performance live video production and streaming mixer crafted to mirror the tactile precision, dual preview/program architecture, and low-latency workflow of <strong>vMix 23</strong>.
+                      <strong>OpenMix</strong> is a high-performance, cross-platform live video production switcher and streaming mixer featuring Preview/Program switching, multi-input compositing, audio DSP mixing, and low-latency hardware encoding.
                     </p>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 11.5 }}>
-                      <div><strong>Version:</strong> OpenMix 23.0 Pro (x64)</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 11.5, marginBottom: 12 }}>
+                      <div><strong>Version:</strong> 0.1.0</div>
+                      <div><strong>License:</strong> GNU General Public License v3.0</div>
                       <div><strong>Compositor Engine:</strong> WebGL 2.0 / GLSL ES 3.00</div>
                       <div><strong>Audio Engine:</strong> WebAudio 48kHz Stereo DSP</div>
-                      <div><strong>Supported Transitions:</strong> 15 vMix Broadcast Effects</div>
-                      <div><strong>Overlay Channels:</strong> 10 Independent Layers + Stingers</div>
-                      <div><strong>Hardware Acceleration:</strong> Direct3D 11 / DXVA2 / NVENC</div>
+                      <div><strong>Supported Transitions:</strong> Cut, Fade, Zoom, Wipe, Slide, Fly, Cube</div>
+                      <div><strong>Overlay Channels:</strong> 10 Independent Channels + Stingers</div>
+                      <div><strong>Hardware Acceleration:</strong> NVENC / QSV / AMF / VAAPI / VideoToolbox</div>
+                      <div><strong>Repository:</strong> github.com/openmix/openmix</div>
+                    </div>
+
+                    <div style={{ paddingTop: 8, borderTop: '1px solid #1e293b', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="vmix-btn"
+                        onClick={handleCheckUpdates}
+                        disabled={checkingUpdate}
+                        style={{ padding: '4px 12px', fontSize: 11 }}
+                      >
+                        {checkingUpdate ? 'Checking Releases…' : 'Check for Updates'}
+                      </button>
+                      <button
+                        type="button"
+                        className="vmix-btn"
+                        onClick={handleCopyDiagnostics}
+                        disabled={copyingDiag}
+                        style={{ padding: '4px 12px', fontSize: 11 }}
+                      >
+                        {copyingDiag ? 'Collecting…' : 'Copy Diagnostics'}
+                      </button>
+                      <button
+                        type="button"
+                        className="vmix-btn"
+                        onClick={handleExportClean}
+                        style={{ padding: '4px 12px', fontSize: 11 }}
+                      >
+                        Export Clean Project
+                      </button>
+                      {updateStatus && (
+                        <span style={{ fontSize: 11.5, color: updateStatus.includes('Update available') ? '#4ade80' : '#94a3b8' }}>
+                          {updateStatus}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2794,10 +2945,10 @@ export function VMixSettingsModal({
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 11.5 }}>
                       <div><strong>Current Output:</strong> {state.output.width}×{state.output.height} @ {state.output.fps}fps</div>
                       <div><strong>Active Inputs:</strong> {state.inputs.length} Inputs Configured</div>
-                      <div><strong>NDI & SRT Output:</strong> Ready (Network Video)</div>
+                      <div><strong>Streaming Protocols:</strong> RTMP, SRT, HLS, Local UDP/TCP</div>
                       <div><strong>Web Controller Port:</strong> HTTP 8088</div>
-                      <div><strong>Tally Port:</strong> TCP 8099</div>
-                      <div><strong>Bible & GT Titles:</strong> Integrated KJV Engine & Designer</div>
+                      <div><strong>Tally Protocol Port:</strong> TCP 8099</div>
+                      <div><strong>Titles:</strong> Integrated Title Designer & Scripture Engine</div>
                     </div>
                   </div>
                 </div>
@@ -2807,26 +2958,14 @@ export function VMixSettingsModal({
                     <strong>FFmpeg & Third-Party Licensing Compliance</strong>
                   </div>
                   <div className="vmix-control-card__body" style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.6 }}>
-                    <div style={{ marginBottom: 12 }}>
-                      <strong style={{ color: '#38bdf8' }}>FFmpeg</strong>
-                      <p style={{ margin: '4px 0 6px 0' }}>
-                        This software uses code of <a href="http://ffmpeg.org/" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>FFmpeg</a> licensed under the <a href="http://www.gnu.org/licenses/old-licenses/lgpl-2.1.html" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>LGPLv2.1</a> and its source can be downloaded <a href="https://www.vmix.com/source/ffmpeglgpl.zip" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>here</a>.
-                      </p>
-                      <div style={{ background: '#0a0f1d', padding: '6px 10px', borderRadius: 4, fontFamily: 'monospace', fontSize: 10.5, border: '1px solid #1e293b' }}>
-                        FFmpeg was compiled using the following command line:<br />
-                        <code style={{ color: '#a5f3fc' }}>./configure --toolchain=msvc --enable-shared --disable-static --arch=amd64 --enable-zlib &amp;&amp; ./make</code>
-                      </div>
-                    </div>
-
                     <div>
-                      <strong style={{ color: '#38bdf8' }}>FFmpeg Command Line</strong>
+                      <strong style={{ color: '#38bdf8' }}>FFmpeg Multimedia Framework</strong>
                       <p style={{ margin: '4px 0 6px 0' }}>
-                        This software utilises the <a href="http://ffmpeg.org/" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>FFmpeg</a> command line software licensed under the <a href="http://www.gnu.org/licenses/gpl.html" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>GPLv3</a>. Its source can be downloaded <a href="https://www.vmix.com/source/ffmpeggpl.zip" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>here</a>. The command line software incorporates x264, the source code and licenses can be found in the download above.
+                        OpenMix utilizes <a href="https://ffmpeg.org/" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>FFmpeg</a> as an external binary pipeline for video encoding, recording, and network streaming under the <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>GNU General Public License v3.0</a> (or LGPLv2.1+ where dynamic linking applies).
                       </p>
-                      <div style={{ background: '#0a0f1d', padding: '6px 10px', borderRadius: 4, fontFamily: 'monospace', fontSize: 10.5, border: '1px solid #1e293b' }}>
-                        FFmpeg command line was compiled using the following:<br />
-                        <code style={{ color: '#a5f3fc' }}>./configure --enable-gpl --enable-version3 --enable-libx264 --enable-zlib --enable-nvenc --cpu=i686 &amp;&amp; ./make</code>
-                      </div>
+                      <p style={{ margin: '4px 0 0 0', fontSize: 11, color: '#94a3b8' }}>
+                        Source code and build instructions for all included third-party libraries can be reviewed in <code>THIRD_PARTY_LICENSES.md</code> and the official upstream repositories.
+                      </p>
                     </div>
                   </div>
                 </div>

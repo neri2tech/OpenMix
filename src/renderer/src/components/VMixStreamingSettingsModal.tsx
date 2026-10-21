@@ -57,6 +57,8 @@ export const STREAM_QUALITY_PRESETS: StreamingPresetDef[] = [
 
 export const STREAM_DESTINATIONS: { name: string; url: string }[] = [
   { name: 'Custom RTMP Server', url: '' },
+  { name: 'Custom RTMPS Server (Secure)', url: 'rtmps://' },
+  { name: 'SRT (Secure Reliable Transport)', url: 'srt://' },
   { name: 'None', url: '' },
   { name: 'Castr', url: 'rtmp://live.castr.io/live' },
   { name: 'DaCast', url: 'rtmp://live.dacast.com/live' },
@@ -167,6 +169,14 @@ export function VMixStreamingSettingsModal({
       (p) => p.videoBitrate === cur.videoBitrate && p.audioBitrate === cur.audioBitrate && p.width === cur.width
     )?.id ||
     '720p_1500k_128'
+
+  const enabledChannels = channels.filter((c) => c.enabled !== false && c.url.trim().length > 0)
+  const totalBitrateKbps = enabledChannels.reduce((sum, c) => sum + (c.videoBitrate || 4500) + (c.audioBitrate || 128), 0)
+  const totalBitrateMbps = Math.round((totalBitrateKbps / 1000) * 10) / 10
+  const recommendedUploadMbps = Math.round(totalBitrateMbps * 1.5 * 10) / 10
+
+  const sharedKey = `${cur.width ?? 1920}x${cur.height ?? 1080}:${cur.videoBitrate ?? 4500}`
+  const sharedCount = enabledChannels.filter((c) => `${c.width ?? 1920}x${c.height ?? 1080}:${c.videoBitrate ?? 4500}` === sharedKey).length
 
   return (
     <DraggableModalWindow
@@ -299,7 +309,31 @@ export function VMixStreamingSettingsModal({
         </div>
 
         {/* Main Settings Body */}
-        <div style={{ flex: 1, padding: '20px 24px', overflowY: 'auto' }}>
+        <div style={{ flex: 1, padding: '16px 24px', overflowY: 'auto' }}>
+          
+          {/* Bandwidth Estimation & Encode-Once Bar */}
+          <div style={{ background: '#0e1422', border: '1px solid #1e293b', borderRadius: 4, padding: '8px 14px', marginBottom: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+              <div>
+                <strong style={{ color: '#f1f5f9' }}>Total Upload Bandwidth Required:</strong>{' '}
+                <span style={{ color: totalBitrateMbps > 15 ? '#f87171' : '#38bdf8', fontWeight: 600 }}>{totalBitrateMbps} Mbps</span>
+                <span style={{ color: '#94a3b8', fontSize: 11, marginLeft: 8 }}>(Recommended uplink: at least {recommendedUploadMbps} Mbps)</span>
+              </div>
+              <span
+                className={`vmix-badge ${totalBitrateMbps > 20 ? 'vmix-badge--rec' : totalBitrateMbps > 10 ? 'vmix-badge--ftb' : 'vmix-badge--pgm'}`}
+                style={{ fontSize: 10 }}
+              >
+                {totalBitrateMbps > 20 ? 'HIGH UPLINK NEEDED' : totalBitrateMbps > 10 ? 'MODERATE' : 'OPTIMAL'}
+              </span>
+            </div>
+
+            {sharedCount > 1 && (
+              <div style={{ marginTop: 6, fontSize: 11, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>⚡</span>
+                <span><strong>Encode Once Active:</strong> {sharedCount} destinations share a single hardware encoder process ({cur.width ?? 1920}×{cur.height ?? 1080} @ {cur.videoBitrate}k) via parallel fan-out.</span>
+              </div>
+            )}
+          </div>
           
           {/* Destination Row */}
           <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', alignItems: 'center', gap: 14, marginBottom: 14 }}>
@@ -515,7 +549,7 @@ export function VMixStreamingSettingsModal({
           </div>
         )}
 
-        {/* Footer Action Buttons matching vMix: Start All, Start 1, View Status, Save and Close */}
+        {/* Footer Action Buttons: Start All, Start Channel, View Status, Save and Close */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 20px', background: '#12161f', borderTop: '1px solid #283241' }}>
           <div style={{ display: 'flex', gap: 8 }}>
             <button

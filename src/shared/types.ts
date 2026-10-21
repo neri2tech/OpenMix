@@ -805,6 +805,7 @@ export interface OutputSettings {
   width: number
   height: number
   fps: number
+  lowEndMode?: boolean
 }
 
 export interface StreamSettings {
@@ -918,6 +919,14 @@ export interface RecordSettings {
   splitMinutes?: number
   /** Which output bus is recorded ('output1', 'output2', 'program', 'clean', etc.) */
   outputFeed?: string
+  /** Automatically remux crash-proof formats (MKV, TS) to standard faststart MP4 upon completion */
+  autoRemuxMp4?: boolean
+  /** Record multi-track isolated audio into the container */
+  multiTrackAudio?: boolean
+  /** Whether ISO multi-camera isolated recording is active alongside program */
+  isoRecordingEnabled?: boolean
+  /** Input IDs selected for ISO recording */
+  isoInputs?: string[]
 }
 
 export type FullscreenSource = 'program' | 'preview' | 'clean' | 'multiview' | (string & {})

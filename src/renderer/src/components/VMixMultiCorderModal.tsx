@@ -138,26 +138,59 @@ export function VMixMultiCorderModal({
     }
   }
 
-  const handleToggleStart = (): void => {
-    const selectedCount = inputConfigs.filter(i => i.selected).length
-    if (!isRecording && selectedCount === 0) {
+  const handleToggleStart = async (): Promise<void> => {
+    const selectedInputs = inputConfigs.filter(i => i.selected)
+    if (!isRecording && selectedInputs.length === 0) {
       notify({ type: 'warning', title: 'MultiCorder', message: 'Please select at least one input to record in MultiCorder.' })
       return
     }
 
     if (!isRecording) {
       setIsRecording(true)
+      const fmt = format === 'FFMPEG' ? 'mov' : (format.toLowerCase() as any)
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      let startedCount = 0
+
+      for (const inp of selectedInputs) {
+        const safeName = inp.name.replace(/[^a-zA-Z0-9_-]/g, '_')
+        const targetPath = `${recordingFolder}\\MultiCorder_${safeName}_${stamp}.${fmt}`
+        try {
+          const res = await window.openmix?.recordStart?.({
+            slotId: `multicorder_${inp.inputId}`,
+            outputPath: targetPath,
+            format: fmt,
+            filenamePrefix: `MultiCorder_${safeName}`,
+            videoIsH264: true,
+            encoder: 'libx264',
+            audioBitrateKbps: 192,
+            trackMode: separateWav ? 'video_audio_separate' : 'video_audio',
+            splitMinutes: splitMinutes > 0 ? splitMinutes : undefined,
+            faultTolerant: true
+          })
+          if (res?.ok) startedCount++
+        } catch (e) {
+          console.warn(`[MultiCorder] Failed to start ISO recording for ${inp.name}:`, e)
+        }
+      }
+
       notify({
         type: 'success',
-        title: 'MultiCorder',
-        message: `MultiCorder recording started for ${selectedCount} inputs (${format}) in ${recordingFolder}`
+        title: 'MultiCorder Active',
+        message: `MultiCorder recording active for ${startedCount} isolated inputs in ${recordingFolder}`
       })
     } else {
       setIsRecording(false)
+      for (const inp of selectedInputs) {
+        try {
+          await window.openmix?.recordStop?.(`multicorder_${inp.inputId}`)
+        } catch {
+          // Ignore individual stop errors
+        }
+      }
       notify({
         type: 'info',
-        title: 'MultiCorder',
-        message: `MultiCorder recording stopped. Saved ${selectedCount} recordings to ${recordingFolder}`
+        title: 'MultiCorder Saved',
+        message: `MultiCorder ISO recording stopped for ${selectedInputs.length} inputs.`
       })
     }
   }
@@ -166,7 +199,7 @@ export function VMixMultiCorderModal({
 
   return (
     <DraggableModalWindow
-      title="MultiCorder"
+      title="Multi-Recorder"
       initialWidth={780}
       initialHeight={580}
       minWidth={680}

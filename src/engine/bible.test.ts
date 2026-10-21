@@ -7,7 +7,8 @@ import {
   findScripturesByTopicOrPrompt,
   generateWorshipSong,
   BUILTIN_WORSHIP_SONGS,
-  ingestBibleDataset
+  ingestBibleDataset,
+  paginateScriptureText
 } from './bible'
 
 describe('Bible Database & Scripture Detection Engine', () => {
@@ -152,5 +153,29 @@ describe('Bible Database & Scripture Detection Engine', () => {
     // Revelation 22:21 (last verse of Bible)
     const revNiv = getVerseText('Revelation', 22, 21, 'NIV')
     expect(revNiv.toLowerCase()).toContain('grace')
+  })
+
+  it('paginates long scripture passages into presentation slides without breaking sentences', () => {
+    const ref = 'John 1:1-3'
+    const longText = 'In the beginning was the Word, and the Word was with God, and the Word was God. The same was in the beginning with God. All things were made by him; and without him was not any thing made that was made.'
+    
+    // With max 100 chars, it should split into 3 slides
+    const slides = paginateScriptureText(ref, longText, 100)
+    expect(slides.length).toBe(3)
+    expect(slides[0]!.slideIndex).toBe(1)
+    expect(slides[0]!.totalSlides).toBe(3)
+    expect(slides[0]!.reference).toBe('John 1:1-3 (1/3)')
+    expect(slides[0]!.text).toContain('In the beginning was the Word')
+    expect(slides[0]!.isFirst).toBe(true)
+    expect(slides[0]!.isLast).toBe(false)
+
+    expect(slides[2]!.isFirst).toBe(false)
+    expect(slides[2]!.isLast).toBe(true)
+    expect(slides[2]!.reference).toBe('John 1:1-3 (3/3)')
+  })
+
+  it('defaults to public domain King James Version (KJV) when translation is not specified', () => {
+    const text = getVerseText('Genesis', 1, 1)
+    expect(text).toBe('In the beginning God created the heaven and the earth.')
   })
 })

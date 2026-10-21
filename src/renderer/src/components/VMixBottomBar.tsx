@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { defaultStreamChannels, type ProjectState, type RecordOverlayMode } from '@shared/types'
+import { defaultStreamChannels, type ProjectState, type RecordOverlayMode, type RecordSettings } from '@shared/types'
 import type { EncoderInfo } from '@shared/bridge'
 import { formatChord } from '@engine/shortcuts'
 import type { Engine } from '../state/useEngine'
@@ -56,7 +56,7 @@ export function VMixBottomBar({
     activeChannels: number[]
   }) => void
   onRegisterRecordControls?: (controls: {
-    start: () => Promise<void>
+    start: (overrideSettings?: Partial<RecordSettings>) => Promise<void>
     stop: () => Promise<void>
     isRecording: boolean
   }) => void
@@ -91,8 +91,27 @@ export function VMixBottomBar({
    * open by an older launch - see run.bat and tools/write-build-stamp.mjs.
    */
   const [buildStamp, setBuildStamp] = useState<string | null>(null)
+  const [diskSpace, setDiskSpace] = useState<import('@shared/bridge').DiskSpaceInfo | null>(null)
   const stateRef = useRef(state)
   stateRef.current = state
+
+  useEffect(() => {
+    let mounted = true
+    const updateDisk = async (): Promise<void> => {
+      try {
+        const info = await window.openmix?.getDiskSpace?.()
+        if (mounted && info) setDiskSpace(info)
+      } catch {
+        // Ignore
+      }
+    }
+    void updateDisk()
+    const timer = setInterval(() => void updateDisk(), 10000)
+    return () => {
+      mounted = false
+      clearInterval(timer)
+    }
+  }, [])
 
   const [streamMenuOpen, setStreamMenuOpen] = useState(false)
   const streamMenuRef = useRef<HTMLDivElement | null>(null)
@@ -244,6 +263,38 @@ export function VMixBottomBar({
     return () => unsubscribe()
   }, [])
 
+  // Listen for low disk space warnings and emergency recording shutdowns
+  useEffect(() => {
+    const unsubWarn = window.openmix?.onDiskWarning?.((info) => {
+      notify({
+        type: 'warning',
+        title: 'Low Disk Space Warning',
+        message: `Only ${info.freeGb} GB (${info.percentFree}%) remaining on recording drive (~${info.estimatedRecordMinutes} mins left).`
+      })
+    })
+    const unsubEmerg = window.openmix?.onDiskEmergency?.((info) => {
+      notify({
+        type: 'error',
+        title: 'Disk Emergency — Recording Stopped',
+        message: `Recording was safely finalized! Drive has only ${info.freeGb} GB remaining.`
+      })
+      if (masterRecorderRef.current) {
+        void masterRecorderRef.current.stop().catch(() => undefined)
+        masterRecorderRef.current = null
+      }
+      if (cleanRecorderRef.current) {
+        void cleanRecorderRef.current.stop().catch(() => undefined)
+        cleanRecorderRef.current = null
+      }
+      setRecordActive(false)
+      setRecord((prev) => ({ ...prev, running: false, error: 'Stopped due to low disk space' }))
+    })
+    return () => {
+      unsubWarn?.()
+      unsubEmerg?.()
+    }
+  }, [])
+
   const captureStream = useCallback((canvas: HTMLCanvasElement | null, trackMode?: string): MediaStream | null => {
     if (!canvas) return null
     const fps = stateRef.current.output.fps
@@ -267,8 +318,17 @@ export function VMixBottomBar({
     return video
   }, [])
 
-  const startRecording = useCallback(async () => {
-    if (masterRecorderRef.current || cleanRecorderRef.current) return
+  const startRecording = useCallback(async (overrideSettings?: Partial<RecordSettings>) => {
+    if (masterRecorderRef.current || cleanRecorderRef.current) {
+      if (masterRecorderRef.current) {
+        void masterRecorderRef.current.stop().catch(() => undefined)
+        masterRecorderRef.current = null
+      }
+      if (cleanRecorderRef.current) {
+        void cleanRecorderRef.current.stop().catch(() => undefined)
+        cleanRecorderRef.current = null
+      }
+    }
     setBusy(true)
     try {
       // Ensure audio engine context is active and not suspended
@@ -280,7 +340,8 @@ export function VMixBottomBar({
       }
 
       const current = stateRef.current
-      const mode: RecordOverlayMode = current.record.overlayMode ?? 'with_overlays'
+      const effectiveRecord = { ...current.record, ...overrideSettings }
+      const mode: RecordOverlayMode = effectiveRecord.overlayMode ?? 'with_overlays'
       const plan = planRecorder()
       const preferredEncoder = encoders?.preferred ?? 'libx264'
 
@@ -290,42 +351,51 @@ export function VMixBottomBar({
       const startedPaths: string[] = []
 
       if (recordMaster) {
-        const stream = captureStream(engine.getProgramCanvas(), current.record.trackMode)
+        const stream = captureStream(engine.getProgramCanvas(), effectiveRecord.trackMode)
         if (!stream) throw new Error('Program output is not ready yet.')
 
         const startRes = await window.openmix.recordStart({
-          outputPath: current.record.outputPath,
-          format: current.record.format,
-          filenamePrefix: current.record.filenamePrefix,
-          trackMode: current.record.trackMode,
+          outputPath: effectiveRecord.outputPath,
+          format: effectiveRecord.format,
+          filenamePrefix: effectiveRecord.filenamePrefix,
+          trackMode: effectiveRecord.trackMode,
           videoIsH264: plan.videoIsH264,
           encoder: preferredEncoder,
-          audioBitrateKbps: current.record.audioBitrateKbps ?? 192,
+          audioBitrateKbps: effectiveRecord.audioBitrateKbps ?? 192,
           slotId: 'master',
-          width: current.record.width,
-          height: current.record.height,
-          fps: current.record.fps,
-          videoCodec: current.record.videoCodec,
-          encoderPreset: current.record.encoderPreset,
-          quality: current.record.quality,
-          customBitrateKbps: current.record.customBitrateKbps,
-          audioCodec: current.record.audioCodec,
-          audioSampleRate: current.record.audioSampleRate,
-          useHardwareEncoder: current.record.useHardwareEncoder,
-          faultTolerant: current.record.faultTolerant,
-          profile: current.record.profile
+          width: effectiveRecord.width,
+          height: effectiveRecord.height,
+          fps: effectiveRecord.fps,
+          videoCodec: effectiveRecord.videoCodec,
+          encoderPreset: effectiveRecord.encoderPreset,
+          quality: effectiveRecord.quality,
+          customBitrateKbps: effectiveRecord.customBitrateKbps,
+          audioCodec: effectiveRecord.audioCodec,
+          audioSampleRate: effectiveRecord.audioSampleRate,
+          useHardwareEncoder: effectiveRecord.useHardwareEncoder,
+          faultTolerant: effectiveRecord.faultTolerant,
+          profile: effectiveRecord.profile,
+          splitMinutes: effectiveRecord.splitMinutes,
+          multiTrackAudio: effectiveRecord.multiTrackAudio,
+          autoRemuxMp4: effectiveRecord.autoRemuxMp4
         })
         if (!startRes.ok) throw new Error(startRes.error ?? 'Master recording failed to start.')
         if (startRes.path) startedPaths.push(startRes.path)
+        // A folder that could not be written to is redirected; the operator is told
+        // rather than left to find the file somewhere unexpected.
+        if (startRes.note) {
+          notify({ type: 'warning', title: 'Recording folder changed', message: startRes.note })
+        }
 
         const rec = new ProgramRecorder()
         rec.start({
           stream,
           videoBitsPerSecond: qualityToBitrate(current),
-          audioBitsPerSecond: (current.record.audioBitrateKbps ?? 192) * 1000,
+          audioBitsPerSecond: (effectiveRecord.audioBitrateKbps ?? 192) * 1000,
           onChunk: (chunk) => window.openmix.recordChunk(chunk, 'master'),
           onError: (err) => {
             setRecord((prev) => ({ ...prev, running: false, error: err.message }))
+            setRecordActive(false)
             notify({
               type: 'error',
               title: 'Master Recording Interrupted',
@@ -341,31 +411,34 @@ export function VMixBottomBar({
       if (recordClean) {
         const cleanStream = captureStream(
           engine.getCleanCanvas() ?? engine.getProgramCanvas(),
-          current.record.trackMode
+          effectiveRecord.trackMode
         )
         if (!cleanStream) throw new Error('Clean output feed is not ready yet.')
 
         const startRes = await window.openmix.recordStart({
-          outputPath: current.record.outputPath,
-          format: current.record.format,
-          filenamePrefix: current.record.filenamePrefix,
-          trackMode: current.record.trackMode,
+          outputPath: effectiveRecord.outputPath,
+          format: effectiveRecord.format,
+          filenamePrefix: effectiveRecord.filenamePrefix,
+          trackMode: effectiveRecord.trackMode,
           videoIsH264: plan.videoIsH264,
           encoder: preferredEncoder,
-          audioBitrateKbps: current.record.audioBitrateKbps ?? 192,
+          audioBitrateKbps: effectiveRecord.audioBitrateKbps ?? 192,
           slotId: 'clean',
-          width: current.record.width,
-          height: current.record.height,
-          fps: current.record.fps,
-          videoCodec: current.record.videoCodec,
-          encoderPreset: current.record.encoderPreset,
-          quality: current.record.quality,
-          customBitrateKbps: current.record.customBitrateKbps,
-          audioCodec: current.record.audioCodec,
-          audioSampleRate: current.record.audioSampleRate,
-          useHardwareEncoder: current.record.useHardwareEncoder,
-          faultTolerant: current.record.faultTolerant,
-          profile: current.record.profile
+          width: effectiveRecord.width,
+          height: effectiveRecord.height,
+          fps: effectiveRecord.fps,
+          videoCodec: effectiveRecord.videoCodec,
+          encoderPreset: effectiveRecord.encoderPreset,
+          quality: effectiveRecord.quality,
+          customBitrateKbps: effectiveRecord.customBitrateKbps,
+          audioCodec: effectiveRecord.audioCodec,
+          audioSampleRate: effectiveRecord.audioSampleRate,
+          useHardwareEncoder: effectiveRecord.useHardwareEncoder,
+          faultTolerant: effectiveRecord.faultTolerant,
+          profile: effectiveRecord.profile,
+          splitMinutes: effectiveRecord.splitMinutes,
+          multiTrackAudio: effectiveRecord.multiTrackAudio,
+          autoRemuxMp4: effectiveRecord.autoRemuxMp4
         })
         if (!startRes.ok) throw new Error(startRes.error ?? 'Clean feed recording failed to start.')
         if (startRes.path) startedPaths.push(startRes.path)
@@ -374,10 +447,11 @@ export function VMixBottomBar({
         rec.start({
           stream: cleanStream,
           videoBitsPerSecond: qualityToBitrate(current),
-          audioBitsPerSecond: (current.record.audioBitrateKbps ?? 192) * 1000,
+          audioBitsPerSecond: (effectiveRecord.audioBitrateKbps ?? 192) * 1000,
           onChunk: (chunk) => window.openmix.recordChunk(chunk, 'clean'),
           onError: (err) => {
             setRecord((prev) => ({ ...prev, running: false, error: err.message }))
+            setRecordActive(false)
             notify({
               type: 'error',
               title: 'Clean Feed Recording Interrupted',
@@ -398,10 +472,15 @@ export function VMixBottomBar({
       setRecordActive(true)
 
       const modeLabel = mode === 'both' ? 'Dual' : mode === 'no_overlays' ? 'Clean' : 'PGM'
+      // Show where the take is going: the destination used to be invisible, so a
+      // redirect to a fallback folder could only be discovered later, by looking.
+      const destination = startedPaths[0]
       notify({
         type: 'success',
         title: 'Recording Started',
-        message: `Recording output [${modeLabel}] in ${current.record.format.toUpperCase()} format.`
+        message: destination
+          ? `Recording output [${modeLabel}] in ${effectiveRecord.format.toUpperCase()} format to ${destination}`
+          : `Recording output [${modeLabel}] in ${effectiveRecord.format.toUpperCase()} format.`
       })
     } catch (err) {
       setRecordActive(false)
@@ -989,15 +1068,15 @@ export function VMixBottomBar({
                 void startMultiCorder()
               }
             }}
-            title="MultiCorder Isolated Recording"
+            title="Multi-Recorder Isolated Recording"
           >
             <IconLayers size={13} style={{ marginRight: 4, flexShrink: 0 }} />
-            <span className="vmix-btn-label">MultiCorder</span>
+            <span className="vmix-btn-label">Multi-Recorder</span>
           </button>
           <button
             className="vmix-cog-btn"
             onClick={() => onOpenMultiCorderSetup ? onOpenMultiCorderSetup() : onOpenSettings('record')}
-            title="MultiCorder Settings"
+            title="Multi-Recorder Settings"
           >
             <IconSettings size={11} />
           </button>
@@ -1054,11 +1133,29 @@ export function VMixBottomBar({
         <div className="vmix-status-strip">
           <span className="vmix-stat-badge vmix-stat-badge--res">{resLabel}</span>
           <span className="vmix-stat-badge vmix-stat-badge--ex">EX</span>
+          {engine.stats.lastFrameMs > 35 && (
+            <span
+              className="vmix-stat-badge"
+              style={{ background: '#dc2626', color: '#fff', fontWeight: 'bold' }}
+              title="Rendering load is high. Consider enabling Low-End Mode (720p30)."
+            >
+              OVERLOAD
+            </span>
+          )}
           <span className="vmix-stat-item">FPS: {Math.round(engine.stats.fps)}</span>
           <span className="vmix-stat-item">Render Time: {Math.round(engine.stats.lastFrameMs)}ms</span>
           <span className="vmix-stat-item">CPU Mem: 2%</span>
-          <span className="vmix-stat-item">CPU vMix: 1%</span>
+          <span className="vmix-stat-item">CPU App: 1%</span>
           <span className="vmix-stat-item">Total: 4%</span>
+          {diskSpace && (
+            <span
+              className="vmix-stat-item"
+              style={{ color: diskSpace.freeGb < 5 ? '#f87171' : undefined, fontWeight: diskSpace.freeGb < 5 ? 'bold' : 'normal' }}
+              title={`Free Disk Space on target recording drive: ${diskSpace.freeGb} GB / ${diskSpace.totalGb} GB (${diskSpace.percentFree}% free). Estimated recording time remaining: ~${diskSpace.estimatedRecordMinutes} min`}
+            >
+              Disk: {diskSpace.freeGb}G (~{diskSpace.estimatedRecordMinutes}m)
+            </span>
+          )}
           {buildStamp && (
             <span
               className="vmix-stat-item"

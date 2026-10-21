@@ -3,7 +3,10 @@ setlocal
 title OpenMix Broadcast Switcher
 cd /d "%~dp0"
 
-set "BUILD_DIR=C:\Users\NNE-TECH\openmix-build"
+if "%OPENMIX_BUILD_DIR%"=="" (
+  set "OPENMIX_BUILD_DIR=%USERPROFILE%\openmix-build"
+)
+set "BUILD_DIR=%OPENMIX_BUILD_DIR%"
 set "ENTRY=%BUILD_DIR%\main\index.js"
 set "OLD_COUNT=0"
 
@@ -37,7 +40,7 @@ call npm run build:renderer
 if errorlevel 1 goto build_failed
 
 echo [4/4] Writing the build stamp ...
-call node tools\write-build-stamp.mjs
+call node tools\write-build-stamp.mjs "%BUILD_DIR%"
 if errorlevel 1 goto build_failed
 
 if not exist "%ENTRY%" goto build_failed

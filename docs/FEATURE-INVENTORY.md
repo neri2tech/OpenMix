@@ -69,7 +69,7 @@ silently claimed.
 | Guide section (page) | Feature | OpenMix status |
 | --- | --- | --- |
 | Add Input (48) | Input creation flow | V1 |
-| Video (48) | File playback | V1 |
+| Video (48) | File playback | V1 — any container/codec ffmpeg can read: unsupported ones are remuxed or re-encoded before playback (see `docs/media-playback.md`). Picture and audio are decoded, so AC-3/DTS/WMA tracks are converted instead of playing as silence |
 | DVD (50) | Optical media | DEFERRED — negligible modern use |
 | List (50) | Playlist input | V1 — media queue, auto-advance, next/prev navigation |
 | Camera (53) | Camera capture | V1 — via WebRTC/getUserMedia |

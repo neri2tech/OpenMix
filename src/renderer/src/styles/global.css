@@ -153,7 +153,7 @@ select:focus {
   padding: 0 6px;
   flex-shrink: 0;
   position: relative;
-  z-index: 20;
+  z-index: 100;
 }
 
 .vmix-titlebar__left {
@@ -205,7 +205,7 @@ select:focus {
   display: flex;
   flex-direction: column;
   min-width: 140px;
-  z-index: 50;
+  z-index: 1000;
   margin-top: 2px;
 }
 
@@ -1462,7 +1462,7 @@ select:focus {
   box-shadow: 0 0 6px #0288d1;
 }
 
-/* Horizontal T-Bar Manual Crossfader */
+/* Horizontal Broadcast T-Bar Manual Crossfader */
 .vmix-tbar-wrap {
   width: 100%;
   display: flex;
@@ -1471,6 +1471,7 @@ select:focus {
   padding: 4px 2px;
   box-sizing: border-box;
   flex-shrink: 0;
+  user-select: none;
 }
 
 .vmix-tbar-header {
@@ -1505,16 +1506,34 @@ select:focus {
 
 .vmix-tbar-track {
   width: 100%;
-  height: 14px;
+  height: 22px;
   position: relative;
-  background: #090c10;
+  background: linear-gradient(180deg, #0d1117 0%, #161b22 100%);
   border: 1px solid #232c3d;
-  border-radius: 3px;
-  overflow: hidden;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+  border-radius: 4px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8), 0 1px 2px rgba(255, 255, 255, 0.05);
   display: flex;
   align-items: center;
   box-sizing: border-box;
+  cursor: ew-resize;
+  padding: 0 4px;
+}
+
+.vmix-tbar-track.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vmix-tbar-groove {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 6px;
+  background: #06090e;
+  border: 1px solid #1c2432;
+  border-radius: 3px;
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .vmix-tbar-fill {
@@ -1522,10 +1541,80 @@ select:focus {
   left: 0;
   top: 0;
   bottom: 0;
-  background: linear-gradient(90deg, rgba(37, 99, 235, 0.75) 0%, rgba(56, 189, 248, 0.95) 100%);
+  background: linear-gradient(90deg, #ea580c 0%, #0284c7 45%, #38bdf8 70%, #22c55e 100%);
   pointer-events: none;
-  transition: width 0.04s ease-out;
-  box-shadow: 0 0 6px rgba(56, 189, 248, 0.4);
+  transition: width 0.03s linear;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.5);
+}
+
+/* Authentic Broadcast "T" Fader Handle - Rotated to the left (Vertical floating crossbar with horizontal stem) */
+.vmix-tbar-handle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 28px;
+  width: 22px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  pointer-events: none;
+  z-index: 5;
+  transition: left 0.03s linear;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.85));
+}
+
+.vmix-tbar-handle-bar {
+  width: 11px;
+  height: 28px;
+  background: linear-gradient(90deg, #64748b 0%, #334155 50%, #1e293b 100%);
+  border: 1px solid #94a3b8;
+  border-radius: 3px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.vmix-tbar-letter {
+  font-size: 8px;
+  font-weight: 900;
+  color: #f8fafc;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  letter-spacing: 0;
+}
+
+.vmix-tbar-grip-line {
+  width: 6px;
+  height: 1px;
+  background: #cbd5e1;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.7);
+}
+
+.vmix-tbar-handle-stem {
+  width: 10px;
+  height: 8px;
+  background: linear-gradient(180deg, #334155 0%, #475569 50%, #1e293b 100%);
+  border-top: 1px solid #64748b;
+  border-bottom: 1px solid #1e293b;
+  border-right: 1px solid #64748b;
+  border-radius: 0 2px 2px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  flex-shrink: 0;
+}
+
+.vmix-tbar-stem-led {
+  width: 6px;
+  height: 2px;
+  border-radius: 1px;
+  transition: background 0.1s ease, box-shadow 0.1s ease;
 }
 
 .vmix-tbar-slider {
@@ -1535,66 +1624,15 @@ select:focus {
   height: 100%;
   margin: 0;
   padding: 0;
-  opacity: 1;
-  background: transparent;
+  opacity: 0;
   cursor: ew-resize;
   -webkit-appearance: none;
   appearance: none;
-  z-index: 2;
+  z-index: 4;
 }
 
 .vmix-tbar-slider:focus {
   outline: none;
-}
-
-.vmix-tbar-slider::-webkit-slider-runnable-track {
-  width: 100%;
-  height: 100%;
-  background: transparent;
-  cursor: ew-resize;
-}
-
-.vmix-tbar-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 14px;
-  height: 18px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 50%, #1d4ed8 100%);
-  border: 1px solid #93c5fd;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7), 0 0 4px rgba(59, 130, 246, 0.6);
-  cursor: ew-resize;
-  margin-top: -2px;
-  transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.08s ease;
-}
-
-.vmix-tbar-slider::-webkit-slider-thumb:hover {
-  background: linear-gradient(180deg, #93c5fd 0%, #3b82f6 50%, #2563eb 100%);
-  border-color: #ffffff;
-  box-shadow: 0 0 8px rgba(96, 165, 250, 0.9);
-}
-
-.vmix-tbar-slider:active::-webkit-slider-thumb {
-  transform: scale(1.08);
-  box-shadow: 0 0 12px rgba(56, 189, 248, 1);
-  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
-}
-
-.vmix-tbar-slider::-moz-range-track {
-  width: 100%;
-  height: 100%;
-  background: transparent;
-  cursor: ew-resize;
-}
-
-.vmix-tbar-slider::-moz-range-thumb {
-  width: 14px;
-  height: 18px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 50%, #1d4ed8 100%);
-  border: 1px solid #93c5fd;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
-  cursor: ew-resize;
 }
 
 /* vMix Production Clocks (User Guide p. 21-22) */
@@ -3389,7 +3427,7 @@ select:focus {
   justify-content: space-between;
   padding: 0 8px;
   flex-shrink: 0;
-  z-index: 10;
+  z-index: 100;
 }
 
 .vmix-btn-with-cog {
@@ -3703,7 +3741,7 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 10000;
   /* Clicks land on whatever is behind the overlay, so tabs, input cards and the
      transition column keep working while a dialog is open. The dialog window
      itself re-enables pointer events below. Closing is via its own buttons — an
@@ -4741,7 +4779,7 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 10000;
 }
 
 .shortcut-ref__box {
@@ -4780,7 +4818,7 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 10000;
 }
 
 .splash__box {

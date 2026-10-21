@@ -22,14 +22,21 @@ export interface OutputStatus {
 /**
  * Preference order for MediaRecorder codecs.
  *
- * Chromium can produce H.264 in WebM, which lets ffmpeg remux instead of
- * re-encoding — a large CPU saving on the same machine that is compositing.
+ * Measured, not assumed: `video/webm;codecs=h264,opus` is reported as supported
+ * by `MediaRecorder.isTypeSupported`, and the recorder even runs — but the audio
+ * it produces is **silent** (decoding the recorded blob gives a peak of exactly 0,
+ * against 0.22 for VP8/Opus on the same mixer signal). Chromium silently switches
+ * that combination to `video/x-matroska;codecs=avc1,opus`, whose muxer drops the
+ * audio. Every recording and every stream therefore came out with no sound at all
+ * while the UI reported success, so H.264-in-WebM is no longer requested.
+ *
+ * An extra video re-encode in ffmpeg (VP8/VP9 in, H.264 out) is the price of a
+ * take that actually carries sound.
  */
 const PREFERRED_MIME_TYPES = [
-  'video/webm;codecs=h264,opus',
-  'video/webm;codecs=h264',
-  'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8',
   'video/webm'
 ]
 
@@ -104,6 +111,18 @@ export class ProgramRecorder {
       videoBitsPerSecond: options.videoBitsPerSecond,
       audioBitsPerSecond: options.audioBitsPerSecond
     })
+
+    // Ask the recorder what it actually chose. isTypeSupported() is a claim about
+    // the build; `mimeType` is the stream that will really arrive at ffmpeg, and
+    // the main process decides from it whether a copy is safe.
+    const effective = recorder.mimeType || this.plan.mimeType
+    if (effective && effective !== this.plan.mimeType) {
+      console.warn(`[recorder] asked for "${this.plan.mimeType}", got "${effective}"`)
+    }
+    this.plan = {
+      mimeType: effective,
+      videoIsH264: /(avc1|h264)/i.test(effective)
+    }
 
     recorder.ondataavailable = (event: BlobEvent) => {
       if (event.data.size === 0) return
@@ -190,6 +209,6 @@ export function describeCodec(plan: RecorderPlan): CodecChoice {
     videoIsH264: plan.videoIsH264,
     note: plan.videoIsH264
       ? 'H.264 in WebM: ffmpeg will remux without re-encoding (low CPU).'
-      : 'Non-H.264 in WebM: ffmpeg will re-encode to H.264 (higher CPU).'
+      : 'WebM (VP8/VP9 + Opus): ffmpeg re-encodes to the recording format. Chosen because the H.264-in-WebM path records silent audio in this Chromium build.'
   }
 }

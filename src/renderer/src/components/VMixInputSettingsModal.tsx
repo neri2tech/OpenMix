@@ -4926,10 +4926,10 @@ export function VMixInputSettingsModal({
                     <div>
                       <div className="vmix-control-card-title" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6, color: '#38bdf8' }}>
                         <IconType size={13} />
-                        <span>Title Editor & GT Designer</span>
+                        <span>Title Editor & Title Designer</span>
                       </div>
                       <p className="vmix-control-card-desc" style={{ margin: '4px 0 0 0' }}>
-                        {gtPreset ? `Active GT Template: ${gtPreset.name} (${gtPreset.category})` : 'Standard Title / Lower Third'}
+                        {gtPreset ? `Active Title Template: ${gtPreset.name} (${gtPreset.category})` : 'Standard Title / Lower Third'}
                       </p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
@@ -4954,7 +4954,7 @@ export function VMixInputSettingsModal({
                         }}
                       >
                         <IconLayers size={11} style={{ marginRight: 4 }} />
-                        GT Designer…
+                        Title Designer…
                       </button>
                     </div>
                   </div>

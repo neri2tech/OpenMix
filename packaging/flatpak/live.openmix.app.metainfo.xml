@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>live.openmix.app</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>OpenMix</name>
+  <summary>Open-source live video production switcher</summary>
+  <description>
+    <p>
+      OpenMix is a live video switcher and broadcast mixer featuring Preview/Program switching,
+      multi-camera capture, graphic overlays, title generation, multi-destination live streaming,
+      dual-channel recording, and remote web control.
+    </p>
+  </description>
+  <launchable type="desktop-id">live.openmix.app.desktop</launchable>
+  <url type="homepage">https://openmix.live</url>
+  <releases>
+    <release version="0.1.0" date="2026-10-21">
+      <description>
+        <p>Initial multi-platform release with Preview/Program switcher, hardware encoder acceleration, and web controller.</p>
+      </description>
+    </release>
+  </releases>
+</component>

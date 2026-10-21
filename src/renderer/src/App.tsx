@@ -4,6 +4,7 @@ import { useEngine } from './state/useEngine'
 import { AudioEngine } from './media/audioEngine'
 import { Shell } from './components/Shell'
 import { FullscreenOutputView } from './components/FullscreenOutputView'
+import { notify } from './components/VMixNotificationToast'
 
 /**
  * Application root.
@@ -31,6 +32,115 @@ function Workspace(): React.JSX.Element {
   const { state, dispatch, ready } = useStore()
   const engine = useEngine(state)
   const audioRef = useRef<AudioEngine | null>(null)
+
+  // Global stability error handling & relink listener
+  useEffect(() => {
+    const unsubIpc = window.openmix?.onError?.((err) => {
+      notify({
+        type: 'error',
+        title: err.title || 'System Error',
+        message: err.message || 'An error occurred in the background process.'
+      })
+    })
+
+    const handleWindowError = (e: ErrorEvent): void => {
+      console.error('[OpenMix Renderer Error]', e.error ?? e.message)
+      notify({
+        type: 'error',
+        title: 'Application Error',
+        message: e.message || 'An unexpected error occurred.'
+      })
+    }
+
+    const handleRejection = (e: PromiseRejectionEvent): void => {
+      console.error('[OpenMix Unhandled Rejection]', e.reason)
+      const msg = e.reason instanceof Error ? e.reason.message : String(e.reason)
+      notify({
+        type: 'error',
+        title: 'Operation Failed',
+        message: msg || 'An asynchronous operation failed.'
+      })
+    }
+
+    const handleRelink = (e: Event): void => {
+      const custom = e as CustomEvent<{ inputId: string; filePath: string }>
+      if (!custom.detail) return
+      const { inputId, filePath } = custom.detail
+      if (!inputId || !filePath) return
+      const fileName = filePath.split(/[/\\]/).pop() || filePath
+      const currentInput = state.inputs.find((i) => i.id === inputId)
+      if (currentInput) {
+        dispatch({
+          type: 'input/patch',
+          inputId,
+          patch: {
+            source: { ...currentInput.source, filePath },
+            name: currentInput.name || fileName
+          }
+        })
+      }
+    }
+
+    window.addEventListener('error', handleWindowError)
+    window.addEventListener('unhandledrejection', handleRejection)
+    window.addEventListener('openmix:relink-input', handleRelink)
+
+    return () => {
+      unsubIpc?.()
+      window.removeEventListener('error', handleWindowError)
+      window.removeEventListener('unhandledrejection', handleRejection)
+      window.removeEventListener('openmix:relink-input', handleRelink)
+    }
+  }, [state.inputs, dispatch])
+
+  // Crash recovery on startup
+  useEffect(() => {
+    if (!ready) return
+    window.openmix?.checkCrashRecovery?.().then((info) => {
+      if (info && info.hasCrash && info.project) {
+        notify({
+          type: 'warning',
+          title: 'Crash Recovery',
+          message: `OpenMix recovered after an unexpected shutdown (${info.autosaveTime ? new Date(info.autosaveTime).toLocaleTimeString() : 'previous session'}).`,
+          actionLabel: 'Restore Session',
+          onAction: () => {
+            dispatch({ type: 'project/replace', project: info.project! })
+            notify({
+              type: 'success',
+              title: 'Session Restored',
+              message: 'Previous production session successfully restored.'
+            })
+          }
+        })
+      }
+    }).catch(() => undefined)
+  }, [ready, dispatch])
+
+  // Periodic autosave every 60 seconds
+  useEffect(() => {
+    if (!ready) return
+    const timer = setInterval(() => {
+      void window.openmix?.autosaveProject?.(state)
+    }, 60000)
+    return () => clearInterval(timer)
+  }, [ready, state])
+
+  // Device change watchdog
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return
+    const onDeviceChange = (): void => {
+      notify({
+        type: 'info',
+        title: 'Hardware Changed',
+        message: 'Camera or audio hardware connection state changed.'
+      })
+      window.dispatchEvent(new CustomEvent('openmix:devices-changed'))
+    }
+    navigator.mediaDevices.addEventListener('devicechange', onDeviceChange)
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange)
+    }
+  }, [])
 
   useEffect(() => {
     let audio: AudioEngine
@@ -188,7 +298,7 @@ function Workspace(): React.JSX.Element {
       if (ovl.active && ovl.autoOffSeconds && ovl.autoOffSeconds > 0) {
         const totalDurationMs = (ovl.durationMs ?? 500) + ovl.autoOffSeconds * 1000
         const timer = setTimeout(() => {
-          dispatch({ type: 'overlay/clear', channel: ovl.channel })
+          dispatch({ type: 'overlay/setSettings', channel: ovl.channel, patch: { active: false } })
         }, totalDurationMs)
         timers.push(timer)
       }

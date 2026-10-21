@@ -3,12 +3,19 @@ node_modules/
 .pnp
 .pnp.js
 
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
 # Production and build outputs
 out/
 out2/
 dist/
 release/
 build/
+openmix-build/
+.zwork/
 *.tsbuildinfo
 
 # Vite & Vitest caches
@@ -25,8 +32,11 @@ tmp/
 guard-probe.tmp
 test-write.tmp
 scratch_mid.ts
+NVIDIA Corporation/
 
-# OS files
+# OS & Editor files
 .DS_Store
 Thumbs.db
 Desktop.ini
+.vscode/
+.idea/

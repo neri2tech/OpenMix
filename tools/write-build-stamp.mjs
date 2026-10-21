@@ -17,12 +17,13 @@
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const buildDir = resolve(
-  process.argv[2] ?? process.env.OPENMIX_BUILD_DIR ?? 'C:/Users/NNE-TECH/openmix-build'
+  process.argv[2] ?? process.env.OPENMIX_BUILD_DIR ?? join(os.homedir(), 'openmix-build')
 )
 
 const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))

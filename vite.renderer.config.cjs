@@ -20,10 +20,24 @@ module.exports = {
   },
   plugins: [react()],
   build: {
-    outDir: 'C:/Users/NNE-TECH/openmix-build/renderer',
+    outDir: process.env.OPENMIX_BUILD_DIR ? resolve(process.env.OPENMIX_BUILD_DIR, 'renderer') : resolve('out/renderer'),
     emptyOutDir: true,
+    chunkSizeWarningLimit: 1500,
     rollupOptions: {
-      input: { index: resolve('src/renderer/index.html') }
+      input: { index: resolve('src/renderer/index.html') },
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('react') || id.includes('react-dom')) {
+              return 'vendor-react'
+            }
+            if (id.includes('@untitledui-icons')) {
+              return 'vendor-icons'
+            }
+            return 'vendor'
+          }
+        }
+      }
     }
   }
 }

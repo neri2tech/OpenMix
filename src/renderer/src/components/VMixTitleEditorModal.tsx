@@ -489,7 +489,7 @@ export function VMixTitleEditorModal({
                 }}
               >
                 <IconLayers size={12} />
-                <span>Open in Standalone GT Designer…</span>
+                <span>Open in Title Designer…</span>
               </button>
             )}
             <span style={{ fontSize: 11, color: '#94a3b8' }}>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { CustomCategoryDef } from '@shared/types'
 import { resolveCategories } from '@shared/categories'
 import { createId } from '@shared/id'
@@ -296,99 +297,112 @@ export function VMixCategoryBar({
       </div>
 
       {/* Right-click Context Menu */}
-      {contextMenu && (
+      {contextMenu && typeof document !== 'undefined' && createPortal(
         <div
-          ref={menuRef}
-          className="vmix-category-context-menu"
-          style={{ top: contextMenu.y, left: contextMenu.x }}
+          style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+          onClick={(e) => { e.stopPropagation(); setContextMenu(null) }}
+          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setContextMenu(null) }}
         >
-          {(() => {
-            const currentCat = allTabs.find((c) => c.id === contextMenu.catId)
-            const catIdx = allTabs.findIndex((c) => c.id === contextMenu.catId)
-            if (!currentCat) return null
-            return (
-              <>
-                <div className="vmix-context-menu-header">
-                  <span
-                    className="vmix-context-menu-swatch"
-                    style={{ background: currentCat.color }}
-                  />
-                  <strong>{currentCat.label}</strong>
-                </div>
-                <button
-                  type="button"
-                  className="vmix-context-menu-item"
-                  onClick={() => {
-                    setContextMenu(null)
-                    onEditCategory?.(currentCat.id)
-                  }}
-                >
-                  Edit / Rename Category...
-                </button>
-                <button
-                  type="button"
-                  className="vmix-context-menu-item"
-                  onClick={() => startQuickRename(currentCat.id)}
-                >
-                  Quick Rename...
-                </button>
-                <button
-                  type="button"
-                  className="vmix-context-menu-item"
-                  disabled={catIdx <= 0}
-                  onClick={() => {
-                    setContextMenu(null)
-                    handleMoveTab(currentCat.id, -1)
-                  }}
-                >
-                  Move Tab Left ‹
-                </button>
-                <button
-                  type="button"
-                  className="vmix-context-menu-item"
-                  disabled={catIdx >= allTabs.length - 1}
-                  onClick={() => {
-                    setContextMenu(null)
-                    handleMoveTab(currentCat.id, 1)
-                  }}
-                >
-                  Move Tab Right ›
-                </button>
-                <button
-                  type="button"
-                  className="vmix-context-menu-item"
-                  onClick={() => {
-                    setContextMenu(null)
-                    handleDuplicateTab(currentCat.id)
-                  }}
-                >
-                  Duplicate Category
-                </button>
-                <button
-                  type="button"
-                  className="vmix-context-menu-item vmix-context-menu-item--danger"
-                  onClick={() => {
-                    setContextMenu(null)
-                    handleDeleteTab(currentCat.id)
-                  }}
-                >
-                  Delete Category
-                </button>
-                <div className="vmix-context-menu-divider" />
-                <button
-                  type="button"
-                  className="vmix-context-menu-item"
-                  onClick={() => {
-                    setContextMenu(null)
-                    onOpenCategoryManager()
-                  }}
-                >
-                  Manage All Categories...
-                </button>
-              </>
-            )
-          })()}
-        </div>
+          <div
+            ref={menuRef}
+            className="vmix-category-context-menu"
+            style={{
+              position: 'fixed',
+              top: Math.min(contextMenu.y, window.innerHeight - 250),
+              left: Math.min(contextMenu.x, window.innerWidth - 190),
+              zIndex: 99999
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const currentCat = allTabs.find((c) => c.id === contextMenu.catId)
+              const catIdx = allTabs.findIndex((c) => c.id === contextMenu.catId)
+              if (!currentCat) return null
+              return (
+                <>
+                  <div className="vmix-context-menu-header">
+                    <span
+                      className="vmix-context-menu-swatch"
+                      style={{ background: currentCat.color }}
+                    />
+                    <strong>{currentCat.label}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item"
+                    onClick={() => {
+                      setContextMenu(null)
+                      onEditCategory?.(currentCat.id)
+                    }}
+                  >
+                    Edit / Rename Category...
+                  </button>
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item"
+                    onClick={() => startQuickRename(currentCat.id)}
+                  >
+                    Quick Rename...
+                  </button>
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item"
+                    disabled={catIdx <= 0}
+                    onClick={() => {
+                      setContextMenu(null)
+                      handleMoveTab(currentCat.id, -1)
+                    }}
+                  >
+                    Move Tab Left ‹
+                  </button>
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item"
+                    disabled={catIdx >= allTabs.length - 1}
+                    onClick={() => {
+                      setContextMenu(null)
+                      handleMoveTab(currentCat.id, 1)
+                    }}
+                  >
+                    Move Tab Right ›
+                  </button>
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item"
+                    onClick={() => {
+                      setContextMenu(null)
+                      handleDuplicateTab(currentCat.id)
+                    }}
+                  >
+                    Duplicate Category
+                  </button>
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item vmix-context-menu-item--danger"
+                    onClick={() => {
+                      setContextMenu(null)
+                      handleDeleteTab(currentCat.id)
+                    }}
+                  >
+                    Delete Category
+                  </button>
+                  <div className="vmix-context-menu-divider" />
+                  <button
+                    type="button"
+                    className="vmix-context-menu-item"
+                    onClick={() => {
+                      setContextMenu(null)
+                      onOpenCategoryManager()
+                    }}
+                  >
+                    Manage All Categories...
+                  </button>
+                </>
+              )
+            })()}
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   )

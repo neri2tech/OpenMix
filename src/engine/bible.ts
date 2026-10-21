@@ -2,8 +2,8 @@
  * OpenMix Offline Scripture & Bible Database Engine
  *
  * Authoritative Protestant Biblical Canon (66 Books), Chapter & Verse Counts,
- * Multi-Translation Store (KJV, NKJV, ESV, NIV), Thematic AI Scripture Assistant,
- * Offline Verbal & Numeric Citation Parser, and Full Worship Song & Hymn Engine.
+ * Public Domain Translations (KJV 1611, WEB), User File Ingestion, Cloud API.Bible
+ * Integration, Thematic AI Scripture Assistant, Citation Parser, and Worship Engine.
  */
 
 export interface BibleReference {
@@ -704,9 +704,9 @@ export function indexToBookName(index: number): string {
  * Ingests a structured 66-book array (from thiagobodruk/bible or OpenMix cache)
  * into VERSE_STORE, instantly unlocking all 31,000+ verses for that translation.
  */
-export function ingestBibleDataset(books: any[], translation: string = 'NIV'): number {
+export function ingestBibleDataset(books: any[], translation: string = 'KJV'): number {
   if (!Array.isArray(books) || books.length === 0) return 0
-  const tr = (translation || 'NIV').toUpperCase()
+  const tr = (translation || 'KJV').toUpperCase()
   let count = 0
 
   for (let bIdx = 0; bIdx < books.length; bIdx++) {
@@ -754,8 +754,8 @@ function notifyBibleLoaded(translation: string): void {
 }
 
 /** Synchronous local disk loader for Node/test/Electron environments */
-function trySyncNodeLoad(translation: string): boolean {
-  const tr = (translation || 'NIV').toUpperCase()
+function trySyncNodeLoad(translation: string = 'KJV'): boolean {
+  const tr = (translation || 'KJV').toUpperCase()
   if (loadedTranslations.has(tr)) return true
   if (tr === 'NKJV') {
     const ok = trySyncNodeLoad('KJV')
@@ -768,10 +768,14 @@ function trySyncNodeLoad(translation: string): boolean {
       const fs = require('node:fs')
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const path = require('node:path')
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const os = require('node:os')
       const code = tr.toLowerCase()
+      const homedir = os.homedir ? os.homedir() : (process.env.USERPROFILE || process.env.HOME || '')
+      const buildDir = process.env.OPENMIX_BUILD_DIR || (homedir ? path.join(homedir, 'openmix-build') : path.join(process.cwd(), 'out'))
       const candidates = [
-        `C:/Users/NNE-TECH/openmix-build/bible/en_${code}.json`,
-        `C:/Users/NNE-TECH/openmix-build/renderer/bible/en_${code}.json`,
+        path.join(buildDir, `bible/en_${code}.json`),
+        path.join(buildDir, `renderer/bible/en_${code}.json`),
         path.join(process.cwd(), `bible/en_${code}.json`),
         path.join(process.cwd(), `src/renderer/public/bible/en_${code}.json`)
       ]
@@ -794,17 +798,16 @@ function trySyncNodeLoad(translation: string): boolean {
   return false
 }
 
-// Perform instant sync load in Node/test environments for zero-latency access
-trySyncNodeLoad('NIV')
+// Perform instant sync load in Node/test environments for zero-latency access (Public Domain first)
 trySyncNodeLoad('KJV')
-trySyncNodeLoad('ESV')
+trySyncNodeLoad('WEB')
 
 /**
  * Loads a complete Bible translation (all 66 books, 1,189 chapters, 31,102 verses)
  * into memory. Checks local disk cache first, then Electron IPC, then remote CDN.
  */
-export async function loadFullBible(translation: string = 'NIV'): Promise<boolean> {
-  const tr = (translation || 'NIV').toUpperCase()
+export async function loadFullBible(translation: string = 'KJV'): Promise<boolean> {
+  const tr = (translation || 'KJV').toUpperCase()
   if (loadedTranslations.has(tr)) return true
   if (tr === 'NKJV') {
     const ok = await loadFullBible('KJV')
@@ -836,15 +839,21 @@ export async function loadFullBible(translation: string = 'NIV'): Promise<boolea
       }
     }
 
-    // 3. In Node environment (dynamic fallback):
-    if (typeof process !== 'undefined' && process.versions?.node) {
+    // 3. In Node environment (dynamic fallback for unit tests and headless runtimes):
+    if (typeof (globalThis as any).window === 'undefined' && typeof process !== 'undefined' && process.versions?.node) {
       try {
-        const fs = await import('node:fs')
-        const path = await import('node:path')
+        const fsMod = 'node:fs'
+        const pathMod = 'node:path'
+        const osMod = 'node:os'
+        const fs: any = await import(/* @vite-ignore */ fsMod)
+        const path: any = await import(/* @vite-ignore */ pathMod)
+        const os: any = await import(/* @vite-ignore */ osMod)
         const code = tr.toLowerCase()
+        const homedir = os.homedir ? os.homedir() : (process.env.USERPROFILE || process.env.HOME || '')
+        const buildDir = process.env.OPENMIX_BUILD_DIR || (homedir ? path.join(homedir, 'openmix-build') : path.join(process.cwd(), 'out'))
         const candidates = [
-          `C:/Users/NNE-TECH/openmix-build/bible/en_${code}.json`,
-          `C:/Users/NNE-TECH/openmix-build/renderer/bible/en_${code}.json`,
+          path.join(buildDir, `bible/en_${code}.json`),
+          path.join(buildDir, `renderer/bible/en_${code}.json`),
           path.join(process.cwd(), `bible/en_${code}.json`)
         ]
         for (const cand of candidates) {
@@ -900,8 +909,8 @@ export async function loadFullBible(translation: string = 'NIV'): Promise<boolea
 }
 
 /** Check if full translation has been populated */
-export function isFullBibleLoaded(translation: string = 'NIV'): boolean {
-  const tr = (translation || 'NIV').toUpperCase()
+export function isFullBibleLoaded(translation: string = 'KJV'): boolean {
+  const tr = (translation || 'KJV').toUpperCase()
   return loadedTranslations.has(tr)
 }
 
@@ -913,20 +922,19 @@ export async function getVerseAsync(
   book: string,
   chapter: number,
   verse: number,
-  translation: string = 'NIV'
+  translation: string = 'KJV'
 ): Promise<string> {
-  const tr = (translation || 'NIV').toUpperCase()
+  const tr = (translation || 'KJV').toUpperCase()
   if (!isFullBibleLoaded(tr)) {
     await loadFullBible(tr)
   }
   return getVerseText(book, chapter, verse, tr)
 }
 
-// Auto-trigger background load for NIV, KJV, and ESV so full text is immediately available
+// Auto-trigger background load for Public Domain translations
 if (typeof globalThis !== 'undefined' && 'window' in globalThis) {
-  void loadFullBible('NIV')
   void loadFullBible('KJV')
-  void loadFullBible('ESV')
+  void loadFullBible('WEB')
 }
 
 /**
@@ -1653,4 +1661,63 @@ export function generateWorshipSong(themeOrPrompt: string, style: string = 'mode
     theme: clean,
     slides
   }
+}
+
+export interface ScriptureSlide {
+  slideIndex: number
+  totalSlides: number
+  reference: string
+  text: string
+  isFirst: boolean
+  isLast: boolean
+}
+
+/**
+ * Split a long scripture verse or multi-verse passage into readable presentation slides.
+ * Keeps sentences intact wherever possible, avoiding awkward line breaks across slides.
+ */
+export function paginateScriptureText(
+  reference: string,
+  text: string,
+  maxCharsPerSlide = 220
+): ScriptureSlide[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if (trimmed.length <= maxCharsPerSlide) {
+    return [{
+      slideIndex: 1,
+      totalSlides: 1,
+      reference,
+      text: trimmed,
+      isFirst: true,
+      isLast: true
+    }]
+  }
+
+  const sentences = trimmed.match(/[^.!?]+[.!?]+|\s*[^.!?]+$/g) || [trimmed]
+  const pages: string[] = []
+  let current = ''
+
+  for (const sentence of sentences) {
+    const s = sentence.trim()
+    if (!s) continue
+    if (!current) {
+      current = s
+    } else if (current.length + s.length + 1 <= maxCharsPerSlide) {
+      current += ` ${s}`
+    } else {
+      pages.push(current)
+      current = s
+    }
+  }
+  if (current) pages.push(current)
+
+  return pages.map((pageText, idx) => ({
+    slideIndex: idx + 1,
+    totalSlides: pages.length,
+    reference: pages.length > 1 ? `${reference} (${idx + 1}/${pages.length})` : reference,
+    text: pageText,
+    isFirst: idx === 0,
+    isLast: idx === pages.length - 1
+  }))
 }

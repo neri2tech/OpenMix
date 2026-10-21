@@ -66,6 +66,43 @@ export function ensureMockBridge(): void {
       durationSeconds: 60
     }),
 
+    setRecordingsDir: async (): Promise<OutputResult> => ({ ok: true }),
+
+    // Browser-only development has no main process to convert anything, so files
+    // are handed straight to the element and play whenever the browser can.
+    prepareMedia: async (
+      request: import('@shared/bridge').PrepareMediaRequest
+    ): Promise<import('@shared/bridge').MediaPrepareResult> => ({
+      ok: true,
+      preparation: {
+        mediaId: 'mock-media',
+        url: `file://${request.filePath.replace(/\\/g, '/')}`,
+        mode: 'direct' as const,
+        converted: false,
+        conversionRequired: false,
+        probe: {
+          containers: ['mp4'],
+          streams: [
+            {
+              index: 0,
+              kind: 'video' as const,
+              codec: 'h264',
+              attachedPicture: false,
+              interlaced: false,
+              isDefault: true
+            }
+          ]
+        },
+        hasVideo: true,
+        hasAudio: true,
+        servedPath: request.filePath
+      }
+    }),
+
+    waitForMedia: async (): Promise<import('@shared/bridge').MediaWaitResult> => ({ ok: true }),
+    releaseMedia: async (): Promise<void> => undefined,
+    onMediaProgress: (): (() => void) => () => undefined,
+
     detectEncoders: async (): Promise<EncoderInfo> => ({
       ffmpegPath: null,
       available: ['libx264', 'aac'],

@@ -81,8 +81,26 @@ In accordance with Section 2 of the engineering specification, the following fea
 ---
 
 ## 5. Automated Vitest Test Suite (Current Run)
-- **Total Test Files**: 15 passed (15 files)
-- **Total Tests**: 275 passed (100%)
+- **Total Test Files**: 22 passed (22 files)
+- **Total Tests**: 441 passed (100%)
 - **Test Command**: `npm test`
 - **TypeScript**: `npm run typecheck` passed (Node and Web configurations clean)
 - **Production Build**: `npm run build:all` succeeded into `C:/Users/NNE-TECH/openmix-build`
+
+---
+
+## 6. End-to-End Proofs (against the running app)
+
+These attach to a running OpenMix over the Chrome DevTools Protocol and assert on
+what the application actually did, rather than on what a unit test believes it
+would do. Start the app with `--remote-debugging-port=9222` first.
+
+| Tool | What it proves |
+| --- | --- |
+| `tools/media-proof.mjs` | Every sample file is prepared by the media pipeline and really decoded (dimensions, a drawn frame's luminance, reported duration, decoded audio bytes), then representative files are added through the Add Input dialog, cut to air, and checked on the program canvas and the mixer's meters. Its phase-2 audio checks read the *master* bus, so they need the project's master fader up: a master gain of 0 fails those checks while the pipeline itself is healthy. Latest run: 106/106 checks across 17 formats — including an MP3 and an M4A carrying album art, which must stay audio inputs rather than being treated as video. |
+| `tools/render-proof.mjs` | The compositor produces real picture on the program surface at the expected frame rate. |
+| `tools/audio-proof.mjs` | A seeded file input reaches the mixer and the master bus carries level. |
+| `tools/output-diag.mjs`, `tools/record-proof.mjs`, `tools/stream-proof.mjs` | Recording and streaming outputs (ffmpeg wiring, file/stream results). |
+
+The media samples those tools expect are generated with ffmpeg; `docs/media-playback.md`
+lists the matrix the media proof produces.

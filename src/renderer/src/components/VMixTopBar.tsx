@@ -17,7 +17,8 @@ import {
   IconClose,
   IconCheck,
   IconLock,
-  IconUnlock
+  IconUnlock,
+  IconGrid
 } from './icons/UntitledIcons'
 import { hasClosedInput, popClosedInput, subscribeUndo } from '../state/inputHistory'
 import { VMixSaveAsModal } from './VMixSaveAsModal'
@@ -29,7 +30,8 @@ export function VMixTopBar({
   onOpenHelp,
   onOpenGtDesigner,
   onOpenDataSources,
-  onOpenCallManager
+  onOpenCallManager,
+  onOpenMultiview
 }: {
   state: ProjectState
   dispatch: React.Dispatch<Action>
@@ -38,6 +40,7 @@ export function VMixTopBar({
   onOpenGtDesigner?: () => void
   onOpenDataSources?: () => void
   onOpenCallManager?: () => void
+  onOpenMultiview?: () => void
 }): React.JSX.Element {
   const { currentPreset, adoptProject, setCurrentPreset, clearCurrentPreset } = useStore()
   const [presetMenuOpen, setPresetMenuOpen] = useState(false)
@@ -679,10 +682,10 @@ export function VMixTopBar({
             className="vmix-top-btn"
             style={{ color: '#38bdf8', borderColor: '#0284c7', background: 'rgba(2, 132, 199, 0.15)', fontWeight: 700 }}
             onClick={onOpenGtDesigner}
-            title="vMix GT Title Designer — Visual WYSIWYG authoring tool for animated titles, tickers, scoreboards, and HTML5 graphics"
+            title="Title Designer — Visual WYSIWYG authoring tool for animated titles, tickers, scoreboards, and HTML5 graphics"
           >
             <span style={{ display: 'inline-block', width: 9, height: 9, transform: 'rotate(45deg)', background: '#0284c7', border: '1px solid #38bdf8', marginRight: 5, verticalAlign: 'baseline' }} />
-            GT Designer
+            Title Designer
           </button>
 
           {onOpenDataSources && (
@@ -699,9 +702,19 @@ export function VMixTopBar({
             <button
               className="vmix-top-btn"
               onClick={onOpenCallManager}
-              title="vMix Call Manager (Remote Guests & Mix-Minus)"
+              title="Remote Guests Manager (Mix-Minus)"
             >
-              vMix Call
+              Remote Guests
+            </button>
+          )}
+
+          {onOpenMultiview && (
+            <button
+              className="vmix-top-btn"
+              onClick={onOpenMultiview}
+              title="Studio Multiview (Grid of Program, Preview, and Input cameras)"
+            >
+              <IconGrid size={11} style={{ marginRight: 4 }} /> Multiview
             </button>
           )}
 

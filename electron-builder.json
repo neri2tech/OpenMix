@@ -1,0 +1,70 @@
+{
+  "appId": "live.openmix.app",
+  "productName": "OpenMix",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "package.json",
+    "tools/entry.cjs",
+    "out/**/*",
+    "src/renderer/public/**/*"
+  ],
+  "extraMetadata": {
+    "main": "tools/entry.cjs"
+  },
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "zip",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "src/renderer/public/favicon.ico"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "OpenMix"
+  },
+  "mac": {
+    "target": [
+      {
+        "target": "dmg",
+        "arch": ["universal"]
+      },
+      {
+        "target": "zip",
+        "arch": ["universal"]
+      }
+    ],
+    "category": "public.app-category.video",
+    "hardenedRuntime": true,
+    "gatekeeperAssess": false
+  },
+  "linux": {
+    "target": [
+      {
+        "target": "AppImage",
+        "arch": ["x64"]
+      },
+      {
+        "target": "deb",
+        "arch": ["x64"]
+      },
+      {
+        "target": "rpm",
+        "arch": ["x64"]
+      }
+    ],
+    "category": "AudioVideo",
+    "synopsis": "Live video production switcher for streaming and recording",
+    "description": "OpenMix is an open-source live video mixer and switcher featuring multi-view compositing, audio mixing, titles, recording, and streaming."
+  }
+}

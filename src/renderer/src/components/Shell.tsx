@@ -24,6 +24,8 @@ import { VMixDataSourcesModal } from './VMixDataSourcesModal'
 import { VMixCallManagerModal } from './VMixCallManagerModal'
 import { VMixSlideShowModal } from './VMixSlideShowModal'
 import { VMixAudioBusManagerModal } from './VMixAudioBusManagerModal'
+import { VMixMultiviewWindow } from './VMixMultiviewWindow'
+import { DraggableModalWindow } from './DraggableModalWindow'
 import { ShortcutReference } from './ShortcutReference'
 import { useShortcuts } from './useShortcuts'
 import { useSceneTriggers } from '../state/useSceneTriggers'
@@ -91,12 +93,12 @@ export function Shell({
   const [showCallManager, setShowCallManager] = useState(false)
   const [activeSlideShowInputId, setActiveSlideShowInputId] = useState<string | null>(null)
   const [showAudioBusManager, setShowAudioBusManager] = useState(false)
+  const [showMultiview, setShowMultiview] = useState(false)
 
-  // Preload complete Bible translations and refresh inputs reactively
+  // Preload complete public-domain Bible translations and refresh inputs reactively
   useEffect(() => {
-    void loadFullBible('NIV')
     void loadFullBible('KJV')
-    void loadFullBible('ESV')
+    void loadFullBible('WEB')
 
     const unsub = addBibleLoadedListener((tr) => {
       dispatch({ type: 'scripture/refreshAll', translation: tr })
@@ -140,7 +142,7 @@ export function Shell({
   } | null>(null)
 
   const [recordControls, setRecordControls] = useState<{
-    start: () => Promise<void>
+    start: (overrideSettings?: Partial<import('@shared/types').RecordSettings>) => Promise<void>
     stop: () => Promise<void>
     isRecording: boolean
   } | null>(null)
@@ -311,6 +313,7 @@ export function Shell({
         }}
         onOpenDataSources={() => setShowDataSources(true)}
         onOpenCallManager={() => setShowCallManager(true)}
+        onOpenMultiview={() => setShowMultiview(true)}
       />
 
       {/* System notices if any */}
@@ -546,9 +549,9 @@ export function Shell({
           dispatch={dispatch}
           onClose={() => setShowRecordingSetup(false)}
           isRecording={recordControls?.isRecording}
-          onStartRecording={() => void recordControls?.start()}
+          onStartRecording={(overrideSettings) => void recordControls?.start(overrideSettings)}
           onStopRecording={() => void recordControls?.stop()}
-          onOpenSettings={() => handleOpenSettings('record')}
+          onOpenSettings={() => handleOpenSettings('performance')}
         />
       )}
 
@@ -634,6 +637,8 @@ export function Shell({
           state={state}
           dispatch={dispatch}
           onClose={() => setShowSettings(false)}
+          onOpenRecordingSetup={() => setShowRecordingSetup(true)}
+          onOpenStreamingSettings={() => setShowStreamingSettings(true)}
         />
       )}
 
@@ -696,6 +701,27 @@ export function Shell({
             setActiveSettingsInputId(id)
           }}
         />
+      )}
+
+      {showMultiview && (
+        <DraggableModalWindow
+          title="Studio Multiview & Confidence Monitor"
+          initialWidth={960}
+          initialHeight={600}
+          minWidth={540}
+          minHeight={360}
+          onClose={() => setShowMultiview(false)}
+          storageKey="openmix_modal_multiview"
+        >
+          <VMixMultiviewWindow
+            state={state}
+            dispatch={dispatch}
+            onClose={() => setShowMultiview(false)}
+            isPopup
+            isRecording={recordControls?.isRecording}
+            isStreaming={streamControls?.isStreaming}
+          />
+        </DraggableModalWindow>
       )}
 
       {showShortcuts && <ShortcutReference onClose={() => setShowShortcuts(false)} />}

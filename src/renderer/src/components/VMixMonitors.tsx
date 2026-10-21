@@ -386,8 +386,21 @@ function VMixTransitionColumn({
   onOpenProductionClock?: () => void
 }): React.JSX.Element {
   const transition = state.switcher.transition
-  const canSwitch = state.switcher.previewSceneId !== state.switcher.programSceneId
+  const hasDistinctPreview = state.switcher.previewSceneId !== state.switcher.programSceneId
+  const canSwitch = hasDistinctPreview || state.scenes.length > 1 || state.inputs.length > 1
   const tbarValue = transition ? transition.progress : 0
+
+  const ensurePreviewCandidate = (): void => {
+    if (state.switcher.previewSceneId === state.switcher.programSceneId) {
+      if (state.inputs.length > 1) {
+        const pgmScene = state.scenes.find((s) => s.id === state.switcher.programSceneId)
+        const altInput = state.inputs.find((i) => i.id !== pgmScene?.layers[0]?.inputId)
+        if (altInput) {
+          dispatch({ type: 'layer/sendToPreview', inputId: altInput.id })
+        }
+      }
+    }
+  }
 
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [slots, setSlots] = useState<Array<{ id: number; kind: TransitionKind; duration: number }>>(() => {
@@ -472,6 +485,7 @@ function VMixTransitionColumn({
   }
 
   const handleTBarChange = (e: React.ChangeEvent<HTMLInputElement>): void => {
+    ensurePreviewCandidate()
     const val = Number(e.target.value) / 1000
     dispatch({
       type: 'bus/manual',
@@ -484,13 +498,41 @@ function VMixTransitionColumn({
     e: React.MouseEvent<HTMLInputElement> | React.TouchEvent<HTMLInputElement>
   ): void => {
     const val = Number(e.currentTarget.value) / 1000
-    // If pulled more than 75%, complete the transition to Program
-    if (val >= 0.75) {
+    if (val >= 0.85) {
       dispatch({ type: 'bus/manual', progress: 1, now: performance.now() })
-    } else if (val < 0.25) {
-      // Revert back
+    } else if (val <= 0.15) {
       dispatch({ type: 'bus/manual', progress: 0, now: performance.now() })
     }
+  }
+
+  const handleTBarPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (state.locked || !canSwitch) return
+    ensurePreviewCandidate()
+    const target = e.currentTarget
+    const rect = target.getBoundingClientRect()
+    const updateFromPointer = (clientX: number): void => {
+      const raw = (clientX - rect.left) / rect.width
+      const clamped = Math.max(0, Math.min(1, raw))
+      dispatch({ type: 'bus/manual', progress: clamped, now: performance.now() })
+    }
+    updateFromPointer(e.clientX)
+
+    const onPointerMove = (ev: PointerEvent): void => {
+      updateFromPointer(ev.clientX)
+    }
+    const onPointerUp = (ev: PointerEvent): void => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      const raw = (ev.clientX - rect.left) / rect.width
+      const clamped = Math.max(0, Math.min(1, raw))
+      if (clamped >= 0.85) {
+        dispatch({ type: 'bus/manual', progress: 1, now: performance.now() })
+      } else if (clamped <= 0.15) {
+        dispatch({ type: 'bus/manual', progress: 0, now: performance.now() })
+      }
+    }
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
   }
 
   return (
@@ -663,15 +705,47 @@ function VMixTransitionColumn({
         })}
       </div>
 
-      {/* Horizontal T-Bar Crossfader (Preview to Program) */}
+      {/* Horizontal Broadcast T-Bar Crossfader (Preview to Program) */}
       <div className="vmix-tbar-wrap" title="T-Bar Manual Crossfader (Drag left-to-right from Preview to Program)">
         <div className="vmix-tbar-header">
           <span className="vmix-tbar-tag vmix-tbar-tag--pvw">PVW</span>
           <span className="vmix-tbar-percent">{Math.round(tbarValue * 100)}%</span>
           <span className="vmix-tbar-tag vmix-tbar-tag--pgm">PGM</span>
         </div>
-        <div className="vmix-tbar-track">
-          <div className="vmix-tbar-fill" style={{ width: `${tbarValue * 100}%` }} />
+        <div
+          className={`vmix-tbar-track ${state.locked || !canSwitch ? 'is-disabled' : ''}`}
+          onPointerDown={handleTBarPointerDown}
+          onDoubleClick={() => dispatch({ type: 'bus/manual', progress: 0, now: performance.now() })}
+        >
+          {/* Recessed guide groove */}
+          <div className="vmix-tbar-groove">
+            <div className="vmix-tbar-fill" style={{ width: `${tbarValue * 100}%` }} />
+          </div>
+
+          {/* Physical broadcast "T" fader handle */}
+          <div
+            className="vmix-tbar-handle"
+            style={{
+              left: `calc(${tbarValue} * (100% - 22px))`
+            }}
+          >
+            <div className="vmix-tbar-handle-bar">
+              <span className="vmix-tbar-grip-line" />
+              <span className="vmix-tbar-letter">T</span>
+              <span className="vmix-tbar-grip-line" />
+            </div>
+            <div className="vmix-tbar-handle-stem">
+              <span
+                className="vmix-tbar-stem-led"
+                style={{
+                  background: tbarValue > 0.95 ? '#4ade80' : tbarValue < 0.05 ? '#fb923c' : '#38bdf8',
+                  boxShadow: tbarValue > 0.95 ? '0 0 6px #4ade80' : tbarValue < 0.05 ? '0 0 6px #fb923c' : '0 0 6px #38bdf8'
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Accessible input for keyboard/screen-readers */}
           <input
             type="range"
             min={0}
@@ -681,7 +755,6 @@ function VMixTransitionColumn({
             onChange={handleTBarChange}
             onMouseUp={handleTBarMouseUp}
             onTouchEnd={handleTBarMouseUp}
-            onDoubleClick={() => dispatch({ type: 'bus/manual', progress: 0, now: performance.now() })}
             className="vmix-tbar-slider"
             aria-label="T-Bar Manual Crossfader"
           />

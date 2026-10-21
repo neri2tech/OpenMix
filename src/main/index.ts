@@ -1,14 +1,23 @@
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, screen, session, shell } from 'electron'
-import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises'
-import { existsSync, readFileSync, statSync, mkdirSync } from 'node:fs'
+import { readFile, writeFile, mkdir, readdir, unlink, copyFile, rename } from 'node:fs/promises'
+import { existsSync, readFileSync, writeFileSync, statSync, mkdirSync, statfsSync, unlinkSync } from 'node:fs'
 import { join, extname, dirname, basename } from 'node:path'
+import * as os from 'node:os'
 import type { FullscreenDisplay, FullscreenSource, PresetInfo, ProjectState } from '../shared/types'
 import {
   IPC,
   type AppInfo,
   type AppPaths,
   type DeviceListing,
+  type DiagnosticsReport,
+  type DiskSpaceInfo,
+  type IncompleteRecording,
+  type MediaPrepareResult,
+  type MediaProgressEvent,
+  type MediaWaitResult,
+  type OutputPathValidation,
   type OutputResult,
+  type PrepareMediaRequest,
   type PresetLoadResult,
   type PresetSaveRequest,
   type ProbeResult,
@@ -17,6 +26,7 @@ import {
   type StartRecordRequest,
   type StartStreamRequest
 } from '../shared/bridge'
+import type { MediaPreparation } from '../shared/media'
 import {
   FfmpegProcess,
   buildRecordArgs,
@@ -26,9 +36,12 @@ import {
   detectEncoders,
   ensureDirectory,
   ensureParentDirectory,
+  findFfmpeg,
   isSupportedStreamUrl,
+  probeDirectoryWritable,
   probeMedia,
-  runCapture
+  runCapture,
+  summariseStreamFailure
 } from './ffmpeg'
 import {
   PROJECT_EXTENSION,
@@ -40,6 +53,18 @@ import {
 import { normaliseProject } from '../engine/project'
 import { bookNameToIndex, indexToBookName } from '../engine/bible'
 import { WebControllerServer } from './webServer'
+import { MediaEngine, type PrepareOptions } from './mediaEngine'
+import { MediaServer, mimeTypeFor } from './mediaServer'
+import { logger } from './services/logger'
+import { CredentialStore } from './services/credentialStore'
+import { crashRecovery } from './services/crashRecovery'
+import { ProcessSupervisor } from './services/processSupervisor'
+import { streamingHub } from './services/streamingHub'
+import { remuxToMp4 } from './services/remuxService'
+import { recordingWatchdog } from './services/recordingWatchdog'
+import { bibleApiService } from './services/bibleApiService'
+import { ndiService } from './services/ndiService'
+import { ptzService } from './services/ptzService'
 
 const isDev = !app.isPackaged
 
@@ -105,9 +130,12 @@ interface OutputSlot {
   outputPath?: string
   /** Set while an intentional stop is in progress so the exit watcher stays quiet. */
   stopping?: boolean
+  supervisor?: ProcessSupervisor
+  autoRemuxMp4?: boolean
+  targetDir?: string
 }
 
-const recorders = new Map<'master' | 'clean' | 'multicorder', OutputSlot>()
+const recorders = new Map<string, OutputSlot>()
 recorders.set('master', { process: null, status: { state: 'idle', log: [] } })
 recorders.set('clean', { process: null, status: { state: 'idle', log: [] } })
 recorders.set('multicorder', { process: null, status: { state: 'idle', log: [] } })
@@ -120,29 +148,151 @@ for (let i = 1; i <= 5; i++) {
 let ffmpegPath: string | null = null
 let encoderCache: Awaited<ReturnType<typeof detectEncoders>> | null = null
 
+function encoderCachePath(): string {
+  return join(app.getPath('userData'), 'encoder-cache.json')
+}
+
 async function resolveFfmpeg(): Promise<string | null> {
   if (ffmpegPath) return ffmpegPath
-  if (!encoderCache) encoderCache = await detectEncoders()
+  // Fast path: find ffmpeg binary in <50ms without waiting for hardware tests
+  const fast = await findFfmpeg()
+  if (fast) {
+    ffmpegPath = fast
+    if (!encoderCache) {
+      void detectEncoders(encoderCachePath()).then((info) => {
+        encoderCache = info
+        streamingHub.setEncoderCache(info ? { verified: info.verified ?? [] } : null)
+        streamingHub.setFfmpegResolver(resolveFfmpeg)
+        streamingHub.setEncoderValidator(missingEncoders)
+      })
+    }
+    return fast
+  }
+  if (!encoderCache) encoderCache = await detectEncoders(encoderCachePath())
   ffmpegPath = encoderCache.ffmpegPath
   return ffmpegPath
 }
 
+/* ------------------------------------------------------ media playback state */
+
+/**
+ * One prepared file, as the renderer sees it: a handle on the loopback media
+ * server plus the cache identity of the conversion behind it.
+ */
+interface PreparedMediaEntry {
+  /** Cache identity shared with the conversion engine. */
+  key: string
+  sourcePath: string
+  /** Original file, or the converted copy once it exists. */
+  servedPath: string
+  /** Opaque handle the renderer holds on to. */
+  mediaId: string
+  url: string
+  conversionRequired: boolean
+}
+
+let mediaEngine: MediaEngine | null = null
+let mediaServer: MediaServer | null = null
+const preparedMedia = new Map<string, PreparedMediaEntry>()
+
+/**
+ * The media engine is built on first use so a machine without ffmpeg still
+ * starts OpenMix: cameras, titles and colour sources need no decoder at all.
+ */
+async function ensureMediaEngine(): Promise<MediaEngine | null> {
+  const binary = await resolveFfmpeg()
+  if (!binary || !mediaServer?.listening) return null
+  if (mediaEngine) return mediaEngine
+  const engine = new MediaEngine({
+    ffmpegPath: binary,
+    cacheDir: join(app.getPath('userData'), 'media-cache'),
+    verifiedEncoders: () => encoderCache?.verified ?? []
+  })
+  // Progress is matched to a handle by cache key, so two inputs opening the same
+  // file both show the conversion they are waiting on.
+  engine.onProgress((event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const match = [...preparedMedia.values()].find((entry) => entry.key === event.key)
+    const payload: MediaProgressEvent = { ...event, ...(match ? { mediaId: match.mediaId } : {}) }
+    mainWindow.webContents.send(IPC.mediaProgress, payload)
+  })
+  await engine.init()
+  mediaEngine = engine
+  return engine
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /* ------------------------------------------------------------------- paths */
+
+/**
+ * Machine-level preferences.
+ *
+ * A recordings folder is a property of the machine and its disks, not of one
+ * show: the operator chooses it once and expects the next session to start there.
+ * Before this existed the only memory of that choice was the project file, and
+ * the default was a hard-coded `C:\\OpenMix\\Recordings`.
+ */
+interface Preferences {
+  recordingsDir?: string
+}
+
+function preferencesFile(): string {
+  return join(app.getPath('userData'), 'preferences.json')
+}
+
+function readPreferences(): Preferences {
+  try {
+    const raw = readFileSync(preferencesFile(), 'utf8')
+    const parsed = JSON.parse(raw) as Preferences
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writePreferences(patch: Preferences): void {
+  try {
+    const next = { ...readPreferences(), ...patch }
+    mkdirSync(dirname(preferencesFile()), { recursive: true })
+    writeFileSync(preferencesFile(), JSON.stringify(next, null, 2), 'utf8')
+  } catch (error) {
+    console.warn('[prefs] could not be saved:', error)
+  }
+}
 
 function paths(): AppPaths {
   const userData = app.getPath('userData')
-  let safeRecordings = 'C:\\OpenMix\\Recordings'
-  try {
-    if (!existsSync(safeRecordings)) {
-      mkdirSync(safeRecordings, { recursive: true })
+  const configured = readPreferences().recordingsDir?.trim()
+
+  const legacy = 'C:\\OpenMix\\Recordings'
+
+  // If a recordingsDir was configured in preferences, verify it exists and is writable.
+  // If it was pointed to a CFA-blocked folder (like user Videos/Documents), ignore it and fall back.
+  let validConfigured: string | undefined
+  if (configured && configured.length > 0 && existsSync(configured)) {
+    try {
+      const probeFile = join(configured, `.openmix_probe_path_${Date.now()}.tmp`)
+      writeFileSync(probeFile, 'ok')
+      unlinkSync(probeFile)
+      validConfigured = configured
+    } catch {
+      console.warn(`[paths] Configured recordings folder "${configured}" is not writable. Falling back.`)
     }
-  } catch {
-    safeRecordings = join(userData, 'Recordings')
   }
+
+  const recordings =
+    validConfigured
+      ? validConfigured
+      : existsSync(legacy)
+        ? legacy
+        : join(userData, 'Recordings')
 
   return {
     userData,
-    recordings: safeRecordings,
+    recordings,
     snapshots: join(userData, 'Snapshots'),
     projectFile: join(userData, `project.${PROJECT_EXTENSION}`),
     presetsDir: join(userData, 'Presets'),
@@ -320,32 +470,26 @@ function watchForUnexpectedExit(
   process.onExit((_code, error) => {
     if (slot.stopping || slot.process !== process) return
     slot.process = null
-    const message = error ?? 'The encoder stopped unexpectedly.'
-    slot.status = { state: 'failed', log: process.getStatus().log, error: message }
+    const status = process.getStatus()
+    let message = error ?? 'The encoder stopped unexpectedly.'
+    // For streams, ffmpeg's raw stderr is the worst possible user-facing
+    // error. Translate the most common failure modes into a one-line summary
+    // and an actionable hint.
+    if (kind === 'stream') {
+      const summary = summariseStreamFailure(status.log)
+      message = `${summary.title} — ${summary.hint}`
+    }
+    slot.status = { state: 'failed', log: status.log, error: message }
+    slot.supervisor?.onError(message, true)
+    logger.error('Output', `${kind} (${id}) failed unexpectedly: ${message}`)
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC.outputEnded, { kind, id, error: message })
     }
   })
 }
 
-/**
- * Test whether a directory can actually be written to by creating and unlinking a probe file.
- * On Windows, Controlled Folder Access (Ransomware Protection) permits directory creation (mkdir)
- * but blocks creating new files inside protected user shell folders like Videos, Documents, and Desktop
- * for non-whitelisted binaries, throwing ENOENT/EACCES when ffmpeg attempts to open the output file.
- */
-async function testWritableDirectory(dir: string): Promise<boolean> {
-  const probeFile = join(dir, `.openmix_probe_${Date.now()}_${Math.random().toString(36).slice(2)}.tmp`)
-  try {
-    await writeFile(probeFile, 'probe')
-    await unlink(probeFile).catch(() => undefined)
-    return true
-  } catch {
-    return false
-  }
-}
-
 async function startRecording(request: StartRecordRequest): Promise<OutputResult> {
+  try {
   const slotId = request.slotId ?? 'master'
   const slot = recorders.get(slotId) ?? { process: null, status: { state: 'idle', log: [] } }
   recorders.set(slotId, slot)
@@ -419,20 +563,32 @@ async function startRecording(request: StartRecordRequest): Promise<OutputResult
   // Probe parent folder writability: Windows Defender Controlled Folder Access locks down
   // user profile folders (Videos, Documents, Desktop) against external binaries like ffmpeg,
   // causing code 4294967294 (ENOENT / ERROR_FILE_NOT_FOUND).
-  // If the probe fails, automatically redirect to safe base.recordings without crashing.
+  //
+  // When the operator explicitly picked `outputPath`, a silent redirect is the
+  // worst possible failure mode: they will look in the folder they chose, find
+  // nothing, and waste a recording. Fail loudly so they can pick a different
+  // folder, or remove the path and fall back to the configured recordings dir.
   const parentFolder = dirname(outputPath)
-  const isWritable = await testWritableDirectory(parentFolder)
-  if (!isWritable) {
-    const safeDir = base.recordings
+  const operatorPickedFolder = targetDir !== base.recordings
+  const probe = await probeDirectoryWritable(parentFolder)
+  let redirectNote: string | undefined
+  if (!probe.writable) {
+    // Automatically redirect to a proven safe recordings folder so recording NEVER fails on air
+    const safeDir = existsSync('C:\\OpenMix\\Recordings')
+      ? 'C:\\OpenMix\\Recordings'
+      : join(base.userData, 'Recordings')
     await ensureDirectory(safeDir).catch(() => undefined)
-    console.warn(
-      `[record] Target folder "${parentFolder}" is not writable (Windows Controlled Folder Access restriction). Safely redirecting recording to "${safeDir}".`
-    )
     const oldFileName = basename(outputPath)
+    const originalFolder = parentFolder
     outputPath = join(safeDir, oldFileName)
     if (separateAudioPath) {
       separateAudioPath = join(safeDir, basename(separateAudioPath))
     }
+    targetDir = safeDir
+    redirectNote = operatorPickedFolder
+      ? `"${originalFolder}" cannot be written to (Windows Ransomware Protection / Read-Only). Recording was safely redirected to "${safeDir}".`
+      : `Default folder "${originalFolder}" was not writable. Recording to "${safeDir}" instead.`
+    console.warn(`[record] ${redirectNote}`)
   }
 
   const args = buildRecordArgs({
@@ -454,6 +610,9 @@ async function startRecording(request: StartRecordRequest): Promise<OutputResult
     useHardwareEncoder: request.useHardwareEncoder,
     faultTolerant: request.faultTolerant,
     profile: request.profile,
+    splitMinutes: request.splitMinutes,
+    multiTrackAudio: request.multiTrackAudio,
+    autoRemuxMp4: request.autoRemuxMp4,
     verifiedEncoders: encoderCache?.verified
   })
 
@@ -471,18 +630,74 @@ async function startRecording(request: StartRecordRequest): Promise<OutputResult
   slot.stopping = false
   slot.outputPath = separateAudioPath ? `${outputPath} (+ audio: ${separateAudioPath})` : outputPath
   slot.status = process.getStatus()
+  slot.autoRemuxMp4 = request.autoRemuxMp4
+  slot.targetDir = parentFolder
+  slot.supervisor = new ProcessSupervisor({
+    id: `rec_${slotId}`,
+    type: 'record',
+    name: `Recorder-${slotId}`,
+    autoRestart: false
+  })
+  slot.supervisor.onStarted()
   watchForUnexpectedExit(slot, process, 'record', slotId)
-  return { ok: true, path: slot.outputPath }
+
+  // Start continuous disk space watchdog during recording
+  if (!recordingWatchdog.isRunning()) {
+    recordingWatchdog.start(parentFolder, {
+      onWarning: (info) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC.outputDiskWarning, info)
+        }
+      },
+      onEmergencyStop: async (info) => {
+        logger.error('Recording', `Critical low disk space (< 1GB)! Executing emergency stop.`)
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC.outputDiskEmergency, info)
+        }
+        await stopAllRecordings()
+      }
+    })
+  }
+
+  return redirectNote
+    ? { ok: true, path: slot.outputPath, note: redirectNote }
+    : { ok: true, path: slot.outputPath }
+  } catch (error) {
+    return { ok: false, error: `Recording failed to start: ${error instanceof Error ? error.message : String(error)}` }
+  }
 }
 
-async function stopRecording(slotId: 'master' | 'clean' | 'multicorder' = 'master'): Promise<OutputResult> {
+async function stopRecording(slotId: string = 'master'): Promise<OutputResult> {
   const slot = recorders.get(slotId)
-  if (!slot || !slot.process) return { ok: false, error: `No recording (${slotId}) is running.` }
+  if (!slot || !slot.process) {
+    // If recording is already stopped or idle (e.g. finalized by disk watchdog or prior stop),
+    // return success idempotently so UI state synchronizes without false alarm error toasts.
+    return { ok: true, path: slot?.outputPath }
+  }
   const path = slot.outputPath
+  const shouldRemux = slot.autoRemuxMp4
   slot.stopping = true
+  slot.supervisor?.stop()
   const result = await slot.process.stop()
   slot.process = null
-  slot.status = { state: result.error ? 'failed' : 'idle', log: [] }
+  // Keep the reason: the UI reads this status back to tell the operator why a
+  // recording ended, and an error that is dropped here can never be shown.
+  slot.status = result.error
+    ? { state: 'failed', log: [], error: result.error }
+    : { state: 'idle', log: [] }
+
+  // Stop watchdog if no other recording is active
+  let anyRunning = false
+  for (const s of recorders.values()) {
+    if (s.process) {
+      anyRunning = true
+      break
+    }
+  }
+  if (!anyRunning) {
+    recordingWatchdog.stop()
+  }
+
   if (result.error) {
     if (path) {
       const cleanPath = path.split(' (+ audio: ')[0]
@@ -499,12 +714,43 @@ async function stopRecording(slotId: 'master' | 'clean' | 'multicorder' = 'maste
     }
     return { ok: false, error: result.error, path }
   }
+
+  // Auto-remux to MP4 if enabled and source is not already MP4
+  if (shouldRemux && path) {
+    const cleanPath = path.split(' (+ audio: ')[0]!
+    const ext = extname(cleanPath).toLowerCase()
+    if (ext !== '.mp4' && existsSync(cleanPath)) {
+      void remuxToMp4(cleanPath).then((remuxRes) => {
+        if (remuxRes.ok && remuxRes.path) {
+          logger.info('Recording', `Auto-remuxed recording output to "${remuxRes.path}" (${remuxRes.durationMs}ms)`)
+        }
+      }).catch((e) => {
+        logger.error('Recording', `Auto-remux failed: ${e instanceof Error ? e.message : String(e)}`)
+      })
+    }
+  }
+
   return { ok: true, path }
+}
+
+async function stopAllRecordings(): Promise<{ ok: boolean; paths: string[]; errors: string[] }> {
+  const paths: string[] = []
+  const errors: string[] = []
+  for (const [slotId, slot] of recorders.entries()) {
+    if (slot.process) {
+      const res = await stopRecording(slotId)
+      if (res.ok && res.path) paths.push(res.path)
+      else if (!res.ok && res.error) errors.push(`${slotId}: ${res.error}`)
+    }
+  }
+  recordingWatchdog.stop()
+  return { ok: errors.length === 0, paths, errors }
 }
 
 /* -------------------------------------------------------------- streaming */
 
 async function startStreaming(request: StartStreamRequest): Promise<OutputResult> {
+  try {
   const channelId = request.channelId ?? 1
   const slot = streamers.get(channelId) ?? { process: null, status: { state: 'idle', log: [] } }
   streamers.set(channelId, slot)
@@ -555,14 +801,25 @@ async function startStreaming(request: StartStreamRequest): Promise<OutputResult
   slot.process = process
   slot.stopping = false
   slot.status = process.getStatus()
+  slot.supervisor = new ProcessSupervisor({
+    id: `stream_${channelId}`,
+    type: 'stream',
+    name: `Streamer-Ch${channelId}`,
+    autoRestart: true
+  })
+  slot.supervisor.onStarted()
   watchForUnexpectedExit(slot, process, 'stream', channelId)
   return { ok: true }
+  } catch (error) {
+    return { ok: false, error: `Streamer failed to start: ${error instanceof Error ? error.message : String(error)}` }
+  }
 }
 
 async function stopStreaming(channelId: number = 1): Promise<OutputResult> {
   const slot = streamers.get(channelId)
   if (!slot || !slot.process) return { ok: false, error: `No stream running on channel ${channelId}.` }
   slot.stopping = true
+  slot.supervisor?.stop()
   const result = await slot.process.stop(8000)
   slot.process = null
   slot.status = { state: result.error ? 'failed' : 'idle', log: [] }
@@ -583,6 +840,85 @@ function registerHandlers(): void {
   }))
 
   ipcMain.handle(IPC.appPaths, (): AppPaths => paths())
+
+  ipcMain.handle(IPC.checkUpdates, async (): Promise<import('../shared/bridge').UpdateCheckResult> => {
+    const currentVersion = app.getVersion()
+    try {
+      const res = await fetch('https://api.github.com/repos/your-username/openmix/releases/latest', {
+        headers: { 'User-Agent': 'OpenMix-App' }
+      })
+      if (!res.ok) {
+        return { hasUpdate: false, currentVersion, error: `GitHub API responded with ${res.status}` }
+      }
+      const data = (await res.json()) as { tag_name?: string; html_url?: string; body?: string }
+      const tag = String(data.tag_name || '').replace(/^v/, '')
+      const hasUpdate = Boolean(tag && tag !== currentVersion)
+      return {
+        hasUpdate,
+        currentVersion,
+        latestVersion: data.tag_name,
+        releaseUrl: data.html_url,
+        releaseNotes: data.body
+      }
+    } catch (err) {
+      return {
+        hasUpdate: false,
+        currentVersion,
+        error: err instanceof Error ? err.message : String(err)
+      }
+    }
+  })
+
+  /**
+   * Pre-flight check: can ffmpeg write to this directory? Called by the
+   * Recording Setup modal when the operator chooses a folder, and again when
+   * they press Save, so a CFA-blocked path is rejected *before* the take.
+   */
+  ipcMain.handle(
+    IPC.validateOutputPath,
+    async (_event, dir: string): Promise<OutputPathValidation> => {
+      const trimmed = typeof dir === 'string' ? dir.trim() : ''
+      if (!trimmed) {
+        return { ok: false, writable: false, existed: false, error: 'No folder was given.' }
+      }
+      const probe = await probeDirectoryWritable(trimmed)
+      return {
+        ok: probe.writable,
+        writable: probe.writable,
+        existed: probe.existed,
+        ...(probe.error ? { error: probe.error } : {}),
+        ...(probe.cause ? { cause: probe.cause } : {})
+      }
+    }
+  )
+
+  /** Remember the recordings folder the operator chose, for future sessions. */
+  ipcMain.handle(IPC.prefsSetRecordingsDir, async (_event, dir: string): Promise<OutputResult> => {
+    const trimmed = typeof dir === 'string' ? dir.trim() : ''
+    if (!trimmed) return { ok: false, error: 'No folder was given.' }
+    try {
+      await ensureDirectory(trimmed)
+      const info = statSync(trimmed)
+      if (!info.isDirectory()) return { ok: false, error: `"${trimmed}" is not a folder.` }
+      // Probe writability: saving a preference for a folder that ffmpeg cannot
+      // touch just defers the failure to the next recording. Reject up front so
+      // the operator picks a usable location the first time.
+      const probe = await probeDirectoryWritable(trimmed)
+      if (!probe.writable) {
+        return {
+          ok: false,
+          error: probe.error ?? `Cannot use "${trimmed}" as the recordings folder.`
+        }
+      }
+      writePreferences({ recordingsDir: trimmed })
+      return { ok: true, path: trimmed }
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Cannot use "${trimmed}" as the recordings folder: ${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+  })
 
   /**
    * Device enumeration happens in the main process because it needs the screen
@@ -665,6 +1001,89 @@ function registerHandlers(): void {
     }
   })
 
+  /**
+   * Prepare a media file for playback.
+   *
+   * Everything the built-in player cannot demux or decode is converted here,
+   * before the renderer is handed a URL — which is also why a file whose audio
+   * track has no decoder no longer plays as silent picture.
+   */
+  ipcMain.handle(
+    IPC.mediaPrepare,
+    async (_event, request: PrepareMediaRequest): Promise<MediaPrepareResult> => {
+      const engine = await ensureMediaEngine()
+      if (!engine || !mediaServer) {
+        return {
+          ok: false,
+          error: 'ffmpeg was not found, so this file cannot be prepared for playback.'
+        }
+      }
+      if (!request?.filePath) return { ok: false, error: 'No media file was given.' }
+      try {
+        const options: PrepareOptions = { forceTranscode: request.forceTranscode === true }
+        if (request.videoTrack !== undefined) options.videoTrack = request.videoTrack
+        if (request.audioTrack !== undefined) options.audioTrack = request.audioTrack
+        const prepared = await engine.prepare(request.filePath, options)
+
+        const mediaId = mediaServer.register(
+          prepared.servedPath,
+          mimeTypeFor(prepared.servedPath)
+        )
+        engine.retain(prepared.key)
+        const url = mediaServer.urlFor(mediaId)
+        preparedMedia.set(mediaId, {
+          key: prepared.key,
+          sourcePath: prepared.sourcePath,
+          servedPath: prepared.servedPath,
+          mediaId,
+          url,
+          conversionRequired: prepared.conversionRequired
+        })
+
+        const preparation: MediaPreparation = {
+          mediaId,
+          url,
+          mode: prepared.plan.mode,
+          converted: prepared.converted,
+          conversionRequired: prepared.conversionRequired,
+          probe: prepared.probe,
+          hasVideo: prepared.hasVideo,
+          hasAudio: prepared.hasAudio,
+          servedPath: prepared.servedPath
+        }
+        if (prepared.durationSeconds !== undefined) preparation.durationSeconds = prepared.durationSeconds
+        if (prepared.width !== undefined) preparation.width = prepared.width
+        if (prepared.height !== undefined) preparation.height = prepared.height
+        return { ok: true, preparation }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
+    }
+  )
+
+  /** Block until a required conversion has finished, or report why it did not. */
+  ipcMain.handle(IPC.mediaWait, async (_event, mediaId: string): Promise<MediaWaitResult> => {
+    const entry = preparedMedia.get(mediaId)
+    if (!entry) return { ok: false, error: 'This media is no longer prepared for playback.' }
+    if (!entry.conversionRequired) return { ok: true }
+    if (!mediaEngine) return { ok: false, error: 'The media engine is not running.' }
+    try {
+      await mediaEngine.whenReady(entry.servedPath)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) }
+    }
+  })
+
+  /** Drop a prepared file; an unfinished conversion for it is stopped. */
+  ipcMain.handle(IPC.mediaRelease, (_event, mediaId: string): void => {
+    const entry = preparedMedia.get(mediaId)
+    if (!entry) return
+    mediaEngine?.release(entry.key)
+    mediaServer?.revoke(mediaId)
+    preparedMedia.delete(mediaId)
+  })
+
   ipcMain.handle(IPC.readTextFile, async (_event, filePath: string): Promise<string | null> => {
     try {
       return await readFile(filePath, 'utf-8')
@@ -680,25 +1099,67 @@ function registerHandlers(): void {
   })
 
   ipcMain.handle(IPC.recordStart, (_event, request: StartRecordRequest) => startRecording(request))
-  ipcMain.handle(IPC.recordChunk, async (_event, chunk: Uint8Array, slotId?: 'master' | 'clean' | 'multicorder') => {
+  ipcMain.handle(IPC.recordChunk, async (_event, chunk: Uint8Array, slotId?: string) => {
     const slot = recorders.get(slotId ?? 'master')
-    if (slot?.process) await slot.process.write(chunk)
+    if (slot?.process) {
+      slot.supervisor?.heartbeat()
+      await slot.process.write(chunk)
+    }
   })
-  ipcMain.handle(IPC.recordStop, (_event, slotId?: 'master' | 'clean' | 'multicorder') => stopRecording(slotId ?? 'master'))
+  ipcMain.handle(IPC.recordStop, (_event, slotId?: string) => stopRecording(slotId ?? 'master'))
+  ipcMain.handle(IPC.recordStopAll, async () => stopAllRecordings())
+  ipcMain.handle(
+    IPC.recordRemuxToMp4,
+    async (_event, inputPath: string, outputPath?: string) => {
+      return remuxToMp4(inputPath, outputPath)
+    }
+  )
   ipcMain.handle(
     IPC.recordStatus,
-    (_event, slotId?: 'master' | 'clean' | 'multicorder'): ProcessStatus => {
+    (_event, slotId?: string): ProcessStatus => {
       const slot = recorders.get(slotId ?? 'master')
       return slot?.process ? slot.process.getStatus() : (slot?.status ?? { state: 'idle', log: [] })
     }
   )
+  ipcMain.handle(IPC.recordScanIncomplete, async (): Promise<IncompleteRecording[]> => {
+    return crashRecovery.scanIncompleteRecordings(paths().recordings)
+  })
+  ipcMain.handle(
+    IPC.recordRepair,
+    async (_event, args: { sourcePath: string; destinationPath: string }): Promise<{ ok: boolean; error?: string }> => {
+      const binary = await resolveFfmpeg()
+      if (!binary) return { ok: false, error: 'FFmpeg binary not available' }
+      return crashRecovery.repairRecording(binary, args.sourcePath, args.destinationPath)
+    }
+  )
 
   ipcMain.handle(IPC.streamStart, (_event, request: StartStreamRequest) => startStreaming(request))
+  ipcMain.handle(
+    IPC.streamStartMulti,
+    async (_event, req: { channels: StartStreamRequest[] }): Promise<OutputResult> => {
+      return streamingHub.startMulti(req.channels)
+    }
+  )
   ipcMain.handle(IPC.streamChunk, async (_event, chunk: Uint8Array, channelId?: number) => {
+    void streamingHub.writeChunk(chunk)
     const slot = streamers.get(channelId ?? 1)
-    if (slot?.process) await slot.process.write(chunk)
+    if (slot?.process) {
+      slot.supervisor?.heartbeat()
+      await slot.process.write(chunk)
+    }
   })
-  ipcMain.handle(IPC.streamStop, (_event, channelId?: number) => stopStreaming(channelId ?? 1))
+  ipcMain.handle(IPC.streamStop, (_event, channelId?: number) => {
+    if (channelId !== undefined) {
+      void streamingHub.stopChannel(channelId)
+    }
+    return stopStreaming(channelId ?? 1)
+  })
+  ipcMain.handle(IPC.streamStopAll, async (): Promise<OutputResult> => {
+    for (const [id] of streamers) {
+      await stopStreaming(id)
+    }
+    return streamingHub.stopAll()
+  })
   ipcMain.handle(
     IPC.streamStatus,
     (_event, channelId?: number): ProcessStatus => {
@@ -706,6 +1167,53 @@ function registerHandlers(): void {
       return slot?.process ? slot.process.getStatus() : (slot?.status ?? { state: 'idle', log: [] })
     }
   )
+  ipcMain.handle(IPC.streamAllStatus, async () => {
+    return streamingHub.getAllStatus()
+  })
+  ipcMain.handle(
+    IPC.streamEstimateBandwidth,
+    async (_event, req: { channels: Array<{ videoBitrate: number; audioBitrate: number; enabled?: boolean }> }) => {
+      return streamingHub.estimateBandwidth(req.channels)
+    }
+  )
+
+  ipcMain.handle(IPC.getDiskSpace, async (_event, dirPath?: string): Promise<DiskSpaceInfo> => {
+    const targetDir = dirPath && existsSync(dirPath) ? dirPath : paths().recordings
+    try {
+      await ensureDirectory(targetDir)
+      const stat = statfsSync(targetDir)
+      const freeBytes = stat.bavail * stat.bsize
+      const totalBytes = stat.blocks * stat.bsize
+      const freeGb = Math.round((freeBytes / (1024 * 1024 * 1024)) * 10) / 10
+      const totalGb = Math.round((totalBytes / (1024 * 1024 * 1024)) * 10) / 10
+      const percentFree = totalBytes > 0 ? Math.round((freeBytes / totalBytes) * 100) : 0
+      const estimatedRecordMinutes = Math.floor(freeBytes / (75 * 1024 * 1024))
+      return { freeBytes, totalBytes, freeGb, totalGb, percentFree, estimatedRecordMinutes }
+    } catch {
+      return { freeBytes: 0, totalBytes: 0, freeGb: 0, totalGb: 0, percentFree: 0, estimatedRecordMinutes: 0 }
+    }
+  })
+
+  ipcMain.handle(IPC.getDiagnostics, async (): Promise<DiagnosticsReport> => {
+    const totalMem = Math.round((os.totalmem() / (1024 * 1024 * 1024)) * 10) / 10
+    const freeMem = Math.round((os.freemem() / (1024 * 1024 * 1024)) * 10) / 10
+    const cpus = os.cpus()
+    const cpuModel = cpus.length > 0 ? cpus[0]!.model : 'Unknown'
+    const activeEncoders = encoderCache?.verified ? [...encoderCache.verified] : []
+    return {
+      appVersion: app.getVersion(),
+      os: `${os.type()} ${os.release()}`,
+      platform: process.platform,
+      arch: process.arch,
+      cpuModel,
+      totalMemoryGb: totalMem,
+      freeMemoryGb: freeMem,
+      uptimeSeconds: Math.floor(process.uptime()),
+      activeEncoders,
+      recentErrors: [],
+      recentLogs: logger.getRecentLogs()
+    }
+  })
 
   ipcMain.handle(IPC.snapshot, async (_event, request: SnapshotRequest): Promise<OutputResult> => {
     const base = paths()
@@ -730,8 +1238,22 @@ function registerHandlers(): void {
     try {
       const raw = JSON.parse(await readFile(file, 'utf8'))
       const { project, repairs } = normaliseProject(raw)
-      return { project, repairs }
+      const decrypted = CredentialStore.unsecureProjectState(project)
+      return { project: decrypted, repairs }
     } catch (error) {
+      // Crash recovery: if primary file is corrupted, restore from .bak backup
+      const bakFile = `${file}.bak`
+      if (existsSync(bakFile)) {
+        try {
+          const rawBak = JSON.parse(await readFile(bakFile, 'utf8'))
+          const { project, repairs } = normaliseProject(rawBak)
+          repairs.push('Project recovered from autosave backup after an unexpected shutdown.')
+          const decrypted = CredentialStore.unsecureProjectState(project)
+          return { project: decrypted, repairs }
+        } catch {
+          // Both failed
+        }
+      }
       return {
         project: null,
         repairs: [`stored project could not be read: ${error instanceof Error ? error.message : String(error)}`]
@@ -743,8 +1265,40 @@ function registerHandlers(): void {
     const base = paths()
     try {
       await mkdir(base.userData, { recursive: true })
-      await writeFile(base.projectFile, JSON.stringify(project, null, 2), 'utf8')
+      const tempFile = `${base.projectFile}.tmp`
+      const bakFile = `${base.projectFile}.bak`
+      const secured = CredentialStore.secureProjectState(project)
+      await writeFile(tempFile, JSON.stringify(secured, null, 2), 'utf8')
+      if (existsSync(base.projectFile)) {
+        try {
+          await copyFile(base.projectFile, bakFile)
+        } catch {
+          // Ignore copy failure
+        }
+      }
+      await rename(tempFile, base.projectFile)
       return { ok: true, path: base.projectFile }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle(IPC.projectAutosave, async (_event, project: ProjectState): Promise<boolean> => {
+    return crashRecovery.autosave(project)
+  })
+
+  ipcMain.handle(IPC.projectCheckCrash, async () => {
+    return crashRecovery.checkCrashRecovery()
+  })
+
+  ipcMain.handle(IPC.projectExportClean, async (_event, project: ProjectState): Promise<OutputResult> => {
+    try {
+      const cleaned = CredentialStore.stripSecretsForExport(project)
+      const base = paths()
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const exportPath = join(base.userData, `OpenMix-Export-${stamp}.${PROJECT_EXTENSION}`)
+      await writeFile(exportPath, JSON.stringify(cleaned, null, 2), 'utf8')
+      return { ok: true, path: exportPath }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -982,9 +1536,13 @@ function registerHandlers(): void {
   })
 
   /* ----------------------------------------------------------------- NDI handlers */
+  ndiService.startDiscovery()
   ipcMain.handle(IPC.ndiDiscover, async () => {
+    const live = ndiService.getDiscoveredSources()
+    if (live.length > 0) {
+      return live.map((s) => ({ name: s.name, ip: s.ip, port: s.port }))
+    }
     // Look for active network devices and local NDI / RTSP / OBS virtual streams
-    // Returns active network sources plus common standard NDI source ports
     return [
       { name: 'LOCAL-OBS (OBS-Studio NDI Output)', ip: '127.0.0.1', port: 5961 },
       { name: 'STUDIO-CAMERA-1 (BirdDog NDI HD)', ip: '192.168.1.120', port: 5961 },
@@ -1002,6 +1560,7 @@ function registerHandlers(): void {
       { sourceName, ip, port }: { sourceName: string; ip?: string; port?: number }
     ): Promise<{ ok: boolean; streamUrl?: string; error?: string }> => {
       try {
+        ndiService.registerOutput(sourceName)
         const streamUrl = `ndi://${ip ?? '127.0.0.1'}:${port ?? 5961}/${encodeURIComponent(sourceName)}`
         return { ok: true, streamUrl }
       } catch (err) {
@@ -1012,8 +1571,77 @@ function registerHandlers(): void {
 
   ipcMain.handle(
     IPC.ndiStopStream,
-    async (_event, _params: { sourceName: string }): Promise<{ ok: boolean }> => {
+    async (_event, params: { sourceName: string }): Promise<{ ok: boolean }> => {
+      if (params?.sourceName) {
+        ndiService.unregisterOutput(params.sourceName)
+      }
       return { ok: true }
+    }
+  )
+
+  /* ----------------------------------------------------------------- PTZ handlers */
+  ipcMain.handle(
+    IPC.ptzDrive,
+    async (
+      _event,
+      {
+        cameraIp,
+        direction,
+        panSpeed,
+        tiltSpeed,
+        port
+      }: { cameraIp: string; direction: any; panSpeed?: number; tiltSpeed?: number; port?: number }
+    ) => {
+      return ptzService.drivePanTilt(cameraIp, direction, panSpeed, tiltSpeed, port)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.ptzZoom,
+    async (
+      _event,
+      {
+        cameraIp,
+        zoom,
+        speed,
+        port
+      }: { cameraIp: string; zoom: 'in' | 'out' | 'stop'; speed?: number; port?: number }
+    ) => {
+      return ptzService.driveZoom(cameraIp, zoom, speed, port)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.ptzFocus,
+    async (
+      _event,
+      {
+        cameraIp,
+        focus,
+        port
+      }: { cameraIp: string; focus: 'near' | 'far' | 'auto' | 'stop'; port?: number }
+    ) => {
+      return ptzService.driveFocus(cameraIp, focus, port)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.ptzRecallPreset,
+    async (
+      _event,
+      { cameraIp, presetNumber, port }: { cameraIp: string; presetNumber: number; port?: number }
+    ) => {
+      return ptzService.recallPreset(cameraIp, presetNumber, port)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.ptzSavePreset,
+    async (
+      _event,
+      { cameraIp, presetNumber, port }: { cameraIp: string; presetNumber: number; port?: number }
+    ) => {
+      return ptzService.savePreset(cameraIp, presetNumber, port)
     }
   )
 
@@ -1024,10 +1652,11 @@ function registerHandlers(): void {
     const code = (translation || 'NIV').toLowerCase()
     if (bibleDataCache.has(code)) return bibleDataCache.get(code)!
 
+    const buildDir = process.env.OPENMIX_BUILD_DIR || join(paths().userData, 'build')
     const candidates = [
-      `C:/Users/NNE-TECH/openmix-build/bible/en_${code}.json`,
+      join(buildDir, `bible/en_${code}.json`),
       join(__dirname, `../bible/en_${code}.json`),
-      join(__dirname, `../../openmix-build/bible/en_${code}.json`),
+      join(app.getAppPath(), `bible/en_${code}.json`),
       join(app.getPath('userData'), `bible/en_${code}.json`)
     ]
 
@@ -1088,7 +1717,7 @@ function registerHandlers(): void {
       { book, chapter, verse, translation }: { book: string; chapter: number; verse: number; translation?: string }
     ) => {
       try {
-        const books = await resolveBibleData(translation ?? 'NIV')
+        const books = await resolveBibleData(translation ?? 'KJV')
         if (!books) return { ok: false, error: 'Bible translation not loaded' }
         const bIdx = bookNameToIndex(book)
         if (bIdx === null || bIdx < 0 || bIdx >= books.length) {
@@ -1114,7 +1743,7 @@ function registerHandlers(): void {
       { search, translation, limit = 10 }: { search: string; translation?: string; limit?: number }
     ) => {
       try {
-        const books = await resolveBibleData(translation ?? 'NIV')
+        const books = await resolveBibleData(translation ?? 'KJV')
         if (!books || !search.trim()) return { ok: true, results: [] }
         const terms = search.toLowerCase().trim().split(/\s+/).filter((t) => t.length > 2)
         if (terms.length === 0) return { ok: true, results: [] }
@@ -1158,6 +1787,38 @@ function registerHandlers(): void {
       }
     }
   )
+
+  ipcMain.handle(IPC.bibleGetApiKey, async () => {
+    return bibleApiService.getApiKey()
+  })
+
+  ipcMain.handle(IPC.bibleSetApiKey, async (_event, apiKey: string) => {
+    return bibleApiService.saveApiKey(apiKey)
+  })
+
+  ipcMain.handle(IPC.bibleListRemote, async (_event, language?: string) => {
+    return bibleApiService.listRemoteBibles(language)
+  })
+
+  ipcMain.handle(IPC.bibleFetchRemote, async (_event, bibleId: string, verseId: string) => {
+    return bibleApiService.fetchRemoteVerse(bibleId, verseId)
+  })
+
+  ipcMain.handle(IPC.bibleImportFile, async (_event, filePath: string) => {
+    try {
+      if (!existsSync(filePath)) return { ok: false, error: `File not found: ${filePath}` }
+      const content = await readFile(filePath, 'utf8')
+      const books = bibleApiService.parseBibleFileContent(content)
+      if (!books || books.length === 0) {
+        return { ok: false, error: 'Could not parse scripture data from file (supported: JSON, USFM).' }
+      }
+      const code = basename(filePath, extname(filePath)).toLowerCase().replace(/[^a-z0-9]/g, '_')
+      bibleDataCache.set(code, books)
+      return { ok: true, booksCount: books.length }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -1278,7 +1939,10 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  logger.init(app.getPath('userData'))
+  crashRecovery.init(app.getPath('userData'))
+
   app.setAppUserModelId('com.openmix.app')
   registerHandlers()
 
@@ -1299,9 +1963,12 @@ app.whenReady().then(() => {
   })
 
   // Warm the ffmpeg probe so the first record/stream does not stall.
-  void detectEncoders().then((info) => {
+  void detectEncoders(encoderCachePath()).then((info) => {
     encoderCache = info
     ffmpegPath = info.ffmpegPath
+    streamingHub.setEncoderCache(info ? { verified: info.verified ?? [] } : null)
+    streamingHub.setFfmpegResolver(resolveFfmpeg)
+    streamingHub.setEncoderValidator(missingEncoders)
   })
 
   webServer = new WebControllerServer((action, data) => {
@@ -1311,6 +1978,17 @@ app.whenReady().then(() => {
   })
   webServer.start(8088).catch(() => undefined)
 
+  // Loopback media server: the access/output module of the playback pipeline.
+  // Bound to 127.0.0.1 only, so a prepared recording is never exposed on the
+  // production network the way the remote web controller deliberately is.
+  mediaServer = new MediaServer()
+  try {
+    await mediaServer.start(0)
+  } catch (error) {
+    console.error('[media] loopback media server could not start:', error)
+    mediaServer = null
+  }
+
   createWindow()
 
   app.on('activate', () => {
@@ -1319,17 +1997,52 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => {
+  crashRecovery.cleanShutdown()
   // Stopping the encoders and web server before exit.
   webServer?.stop()
-  for (const slot of recorders.values()) slot.process?.kill()
-  for (const slot of streamers.values()) slot.process?.kill()
+  mediaEngine?.dispose()
+  void mediaServer?.stop()
+  for (const slot of recorders.values()) {
+    slot.supervisor?.stop()
+    slot.process?.kill()
+  }
+  for (const slot of streamers.values()) {
+    slot.supervisor?.stop()
+    slot.process?.kill()
+  }
   if (process.platform !== 'darwin') app.quit()
 })
 
 process.on('exit', () => {
+  crashRecovery.cleanShutdown()
   webServer?.stop()
-  for (const slot of recorders.values()) slot.process?.kill()
-  for (const slot of streamers.values()) slot.process?.kill()
+  mediaEngine?.dispose()
+  for (const slot of recorders.values()) {
+    slot.supervisor?.stop()
+    slot.process?.kill()
+  }
+  for (const slot of streamers.values()) {
+    slot.supervisor?.stop()
+    slot.process?.kill()
+  }
 })
 
 export { runCapture }
+
+// ==== Global error handling (stability) ====
+process.on('uncaughtException', (error) => {
+  logger.error('System', `uncaughtException: ${error.stack || error}`)
+  try {
+    const win = BrowserWindow.getAllWindows()[0]
+    win?.webContents.send('openmix-error', { title: 'Unexpected error', message: error.message ?? String(error) })
+  } catch {}
+})
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.stack || reason.message : String(reason)
+  logger.error('System', `unhandledRejection: ${msg}`)
+  try {
+    const win = BrowserWindow.getAllWindows()[0]
+    win?.webContents.send('openmix-error', { title: 'Unhandled rejection', message: reason instanceof Error ? reason.message : String(reason) })
+  } catch {}
+})

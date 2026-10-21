@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=OpenMix
+Comment=Live video production switcher for streaming and recording
+Exec=openmix %U
+Icon=live.openmix.app
+Type=Application
+StartupNotify=true
+Categories=AudioVideo;Video;AudioVideoEditing;Recorder;
+MimeType=application/x-openmix;
+Terminal=false

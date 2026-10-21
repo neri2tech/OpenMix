@@ -68,13 +68,26 @@ export class WebControllerServer {
     this.latestState = { ...this.latestState, ...state }
   }
 
-  public start(port = 8088): Promise<void> {
-    this.port = port
-    return new Promise((resolve, reject) => {
-      if (this.server) {
-        this.stop()
-      }
+  /**
+   * Stop listening.
+   *
+   * `start()` restarts on a new port by stopping first, and shutdown calls this,
+   * but the method was never defined — the class only ever had a `server` handle
+   * to close, so both call sites were dead code.
+   */
+  public stop(): Promise<void> {
+    const server = this.server
+    this.server = null
+    if (!server) return Promise.resolve()
+    return new Promise((resolve) => server.close(() => resolve()))
+  }
 
+  public async start(port = 8088): Promise<void> {
+    this.port = port
+    // Wait for the old listener to close before binding again, or a restart on
+    // the same port races the socket it just released (EADDRINUSE).
+    if (this.server) await this.stop()
+    return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
         // Set CORS headers
         res.setHeader('Access-Control-Allow-Origin', '*')
@@ -87,15 +100,27 @@ export class WebControllerServer {
           return
         }
 
-        const url = req.url ?? '/'
+        const parsedUrl = new URL(req.url ?? '/', 'http://localhost:' + this.port)
+        const pathname = parsedUrl.pathname
 
-        if (url === '/api/state' && req.method === 'GET') {
+        if (pathname === '/api/state' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(this.latestState))
           return
         }
 
-        if (url === '/api/action' && req.method === 'POST') {
+        // Official vMix 29 HTTP API: GET /api or GET /api/
+        if ((pathname === '/api' || pathname === '/api/') && req.method === 'GET') {
+          const fn = parsedUrl.searchParams.get('Function')
+          if (fn) {
+            this.handleVmixFunction(fn, parsedUrl.searchParams)
+          }
+          res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' })
+          res.end(this.renderVmixXml())
+          return
+        }
+
+        if (pathname === '/api/action' && req.method === 'POST') {
           let body = ''
           req.on('data', (chunk) => {
             body += chunk
@@ -120,7 +145,7 @@ export class WebControllerServer {
         }
 
         // Serve HTML Web Controller
-        if (url === '/' || url === '/index.html') {
+        if (pathname === '/' || pathname === '/index.html') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
           res.end(this.renderHtml())
           return
@@ -143,11 +168,202 @@ export class WebControllerServer {
     })
   }
 
-  public stop(): void {
-    if (this.server) {
-      this.server.close()
-      this.server = null
+  public resolveInputId(identifier: string | null): string | null {
+    if (!identifier) return null
+    const trimmed = identifier.trim()
+    // Match direct ID
+    const direct = this.latestState.inputs.find((i) => i.id === trimmed)
+    if (direct) return direct.id
+
+    // Match 1-based number
+    const num = parseInt(trimmed, 10)
+    if (!isNaN(num) && num >= 1 && num <= this.latestState.inputs.length) {
+      return this.latestState.inputs[num - 1]?.id ?? null
     }
+
+    // Match name (case-insensitive)
+    const byName = this.latestState.inputs.find(
+      (i) => i.name.toLowerCase() === trimmed.toLowerCase()
+    )
+    if (byName) return byName.id
+
+    return null
+  }
+
+  private handleVmixFunction(fn: string, params: URLSearchParams): void {
+    const inputParam = params.get('Input')
+    const valueParam = params.get('Value')
+    const resolvedInputId = this.resolveInputId(inputParam)
+
+    switch (fn.toLowerCase()) {
+      case 'cut':
+        this.onAction('cut')
+        break
+      case 'fade':
+      case 'merge':
+      case 'wipe':
+      case 'cube':
+      case 'fly':
+        this.onAction('auto', { duration: parseInt(params.get('Duration') || '500', 10) })
+        break
+      case 'quickplay':
+        this.onAction('quickPlay')
+        break
+      case 'fadetoblack':
+      case 'ftb':
+        this.onAction('ftb')
+        break
+      case 'activeinput':
+        if (resolvedInputId) {
+          this.onAction('program', { inputId: resolvedInputId })
+        }
+        break
+      case 'previewinput':
+        if (resolvedInputId) {
+          this.onAction('preview', { inputId: resolvedInputId })
+        }
+        break
+      case 'overlayinput1':
+      case 'overlayinput2':
+      case 'overlayinput3':
+      case 'overlayinput4': {
+        const ch = parseInt(fn.replace(/^overlayinput/i, ''), 10)
+        this.onAction('overlay', { channel: ch, inputId: resolvedInputId || this.latestState.inputs[0]?.id })
+        break
+      }
+      case 'overlayinput1in':
+      case 'overlayinput2in':
+      case 'overlayinput3in':
+      case 'overlayinput4in': {
+        const ch = parseInt(fn.replace(/^overlayinput/i, '').replace(/in$/i, ''), 10)
+        this.onAction('overlayIn', { channel: ch, inputId: resolvedInputId || this.latestState.inputs[0]?.id })
+        break
+      }
+      case 'overlayinput1out':
+      case 'overlayinput2out':
+      case 'overlayinput3out':
+      case 'overlayinput4out': {
+        const ch = parseInt(fn.replace(/^overlayinput/i, '').replace(/out$/i, ''), 10)
+        this.onAction('overlayOut', { channel: ch })
+        break
+      }
+      case 'overlayinputalloff':
+        this.onAction('overlayAllOff')
+        break
+      case 'audio':
+      case 'audioon':
+      case 'audiooff':
+        if (resolvedInputId) {
+          this.onAction('audioMute', { inputId: resolvedInputId })
+        }
+        break
+      case 'solo':
+      case 'soloon':
+      case 'solooff':
+        if (resolvedInputId) {
+          this.onAction('solo', { inputId: resolvedInputId })
+        }
+        break
+      case 'setvolume':
+        if (resolvedInputId && valueParam) {
+          this.onAction('setVolume', { inputId: resolvedInputId, volume: parseFloat(valueParam) })
+        }
+        break
+      case 'setmastervolume':
+        if (valueParam) {
+          this.onAction('setMasterVolume', { volume: parseFloat(valueParam) })
+        }
+        break
+      case 'startrecording':
+      case 'stoprecording':
+      case 'startstoprecording':
+        this.onAction('toggleRecording')
+        break
+      case 'startstreaming':
+      case 'stopstreaming':
+      case 'startstopstreaming':
+        this.onAction('toggleStreaming')
+        break
+      case 'fullscreen':
+      case 'fullscreenon':
+      case 'fullscreenoff':
+        this.onAction('toggleFullscreen')
+        break
+      case 'settext':
+        if (resolvedInputId) {
+          this.onAction('setText', {
+            inputId: resolvedInputId,
+            selectedName: params.get('SelectedName') || '',
+            value: valueParam || ''
+          })
+        }
+        break
+      default:
+        // Generic action dispatch
+        this.onAction(fn, Object.fromEntries(params.entries()))
+        break
+    }
+  }
+
+  private renderVmixXml(): string {
+    const esc = (s?: string | null): string =>
+      (s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;')
+
+    const progIdx = this.latestState.inputs.findIndex((i) => i.isProgram)
+    const prevIdx = this.latestState.inputs.findIndex((i) => i.isPreview)
+    const progNum = progIdx >= 0 ? progIdx + 1 : 1
+    const prevNum = prevIdx >= 0 ? prevIdx + 1 : 2
+
+    const inputsXml = this.latestState.inputs
+      .map((inp, idx) => {
+        const num = idx + 1
+        const muted = inp.audioMuted ? 'True' : 'False'
+        const stateStr = inp.isProgram ? 'Running' : 'Paused'
+        return `    <input key="${inp.id}" number="${num}" type="${esc(inp.kind)}" title="${esc(inp.name)}" shortTitle="${esc(inp.name)}" state="${stateStr}" position="0" duration="0" loop="False" muted="${muted}" volume="100" balance="0" solo="False" audiobusses="M">${esc(inp.name)}</input>`
+      })
+      .join('\n')
+
+    const overlaysXml = (this.latestState.overlays || [])
+      .map((o) => `    <overlay number="${o.channel}" key="${o.inputId || ''}" />`)
+      .join('\n')
+
+    return `<?xml version="1.0" encoding="utf-8"?>
+<vmix>
+  <version>29.0.0.50</version>
+  <edition>4K</edition>
+  <preset>OpenMix</preset>
+  <inputs>
+${inputsXml}
+  </inputs>
+  <overlays>
+${overlaysXml}
+  </overlays>
+  <preview>${prevNum}</preview>
+  <active>${progNum}</active>
+  <fadeToBlack>${this.latestState.ftb ? 'True' : 'False'}</fadeToBlack>
+  <transitions>
+    <transition number="1" name="Fade" duration="500" />
+    <transition number="2" name="Merge" duration="1000" />
+    <transition number="3" name="Wipe" duration="1000" />
+    <transition number="4" name="Cube" duration="1000" />
+  </transitions>
+  <recording>${this.latestState.recording ? 'True' : 'False'}</recording>
+  <external>False</external>
+  <streaming>${this.latestState.streaming ? 'True' : 'False'}</streaming>
+  <playList>False</playList>
+  <multiCorder>False</multiCorder>
+  <fullscreen>False</fullscreen>
+  <audio>
+    <master volume="100" muted="False" meterF1="0.0" meterF2="0.0" headphonesVolume="100" />
+    <busa volume="100" muted="False" meterF1="0.0" meterF2="0.0" />
+    <busb volume="100" muted="False" meterF1="0.0" meterF2="0.0" />
+  </audio>
+</vmix>`
   }
 
   private renderHtml(): string {
