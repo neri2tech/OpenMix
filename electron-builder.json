@@ -24,6 +24,10 @@
       {
         "target": "zip",
         "arch": ["x64"]
+      },
+      {
+        "target": "appx",
+        "arch": ["x64"]
       }
     ],
     "icon": "src/renderer/public/favicon.ico"
@@ -35,6 +39,17 @@
     "createStartMenuShortcut": true,
     "shortcutName": "OpenMix"
   },
+  "appx": {
+    "identityName": "OpenMix.LiveVideoMixer",
+    "publisher": "CN=OpenMixContributors",
+    "publisherDisplayName": "OpenMix Contributors",
+    "applicationId": "OpenMix",
+    "displayName": "OpenMix",
+    "backgroundColor": "#12141a",
+    "showNameOnTiles": true,
+    "languages": ["en-US"],
+    "addAutoLaunchExtension": false
+  },
   "mac": {
     "target": [
       {
@@ -44,11 +59,26 @@
       {
         "target": "zip",
         "arch": ["universal"]
+      },
+      {
+        "target": "mas",
+        "arch": ["universal"]
       }
     ],
     "category": "public.app-category.video",
     "hardenedRuntime": true,
-    "gatekeeperAssess": false
+    "gatekeeperAssess": false,
+    "entitlements": "build/entitlements.mac.plist",
+    "entitlementsInherit": "build/entitlements.mas.inherit.plist"
+  },
+  "mas": {
+    "entitlements": "build/entitlements.mac.plist",
+    "entitlementsInherit": "build/entitlements.mas.inherit.plist",
+    "category": "public.app-category.video",
+    "hardenedRuntime": false,
+    "gatekeeperAssess": false,
+    "provisioningProfile": "embedded.provisionprofile",
+    "type": "distribution"
   },
   "linux": {
     "target": [
@@ -63,10 +93,56 @@
       {
         "target": "rpm",
         "arch": ["x64"]
+      },
+      {
+        "target": "snap",
+        "arch": ["x64"]
+      },
+      {
+        "target": "flatpak",
+        "arch": ["x64"]
       }
     ],
     "category": "AudioVideo",
     "synopsis": "Live video production switcher for streaming and recording",
     "description": "OpenMix is an open-source live video mixer and switcher featuring multi-view compositing, audio mixing, titles, recording, and streaming."
+  },
+  "snap": {
+    "confinement": "classic",
+    "grade": "stable",
+    "summary": "Live video production switcher for streaming and recording",
+    "plugs": [
+      "desktop",
+      "desktop-legacy",
+      "home",
+      "x11",
+      "wayland",
+      "unity7",
+      "network",
+      "network-bind",
+      "camera",
+      "audio-playback",
+      "audio-record",
+      "removable-media",
+      "optical-drive"
+    ]
+  },
+  "flatpak": {
+    "branch": "stable",
+    "runtime": "org.freedesktop.Platform",
+    "runtimeVersion": "23.08",
+    "sdk": "org.freedesktop.Sdk",
+    "finishArgs": [
+      "--share=ipc",
+      "--socket=x11",
+      "--socket=wayland",
+      "--socket=pulseaudio",
+      "--share=network",
+      "--device=all",
+      "--filesystem=host",
+      "--filesystem=xdg-videos:rw",
+      "--filesystem=xdg-music:rw",
+      "--filesystem=xdg-pictures:rw"
+    ]
   }
 }

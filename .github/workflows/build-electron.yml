@@ -1,0 +1,239 @@
+name: Build Store Packages
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test & Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run unit & integration tests
+        run: npm test
+
+  build-windows:
+    name: Build Windows (Store AppX & NSIS)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application bundle
+        env:
+          OPENMIX_BUILD_DIR: ./out
+        run: npm run build:all
+
+      - name: Package Windows AppX (Microsoft Store) & Standalone
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          npx electron-builder --config electron-builder.json --win nsis zip appx
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            release/*.appx
+            release/*.msix
+            release/*.exe
+            release/*.zip
+
+  build-macos:
+    name: Build macOS (Mac App Store & DMG)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Configure Mac App Store Provisioning Profile
+        run: |
+          mkdir -p build
+          if [ -n "${{ secrets.APPLE_MAS_PROVISIONING_PROFILE_BASE64 }}" ]; then
+            echo "${{ secrets.APPLE_MAS_PROVISIONING_PROFILE_BASE64 }}" | base64 --decode > build/embedded.provisionprofile
+            cp build/embedded.provisionprofile embedded.provisionprofile
+            echo "Installed production MAS provisioning profile."
+          elif [ -n "${{ secrets.PROVISIONING_PROFILE }}" ]; then
+            echo "${{ secrets.PROVISIONING_PROFILE }}" | base64 --decode > build/embedded.provisionprofile
+            cp build/embedded.provisionprofile embedded.provisionprofile
+            echo "Installed provisioning profile from PROVISIONING_PROFILE."
+          else
+            echo "Notice: MAS provisioning profile secret not set. Generating development placeholder for entitlements check."
+            touch build/embedded.provisionprofile
+            touch embedded.provisionprofile
+          fi
+
+      - name: Build application bundle
+        env:
+          OPENMIX_BUILD_DIR: ./out
+        run: npm run build:all
+
+      - name: Package macOS (DMG, ZIP, and MAS)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Package standard DMG/ZIP and Mac App Store (MAS)
+          if [ -n "${{ secrets.CSC_LINK }}" ]; then
+            npx electron-builder --config electron-builder.json --mac dmg zip mas
+          else
+            echo "Unsigned environment: packaging standard DMG and ZIP (MAS requires Apple Distribution certificates)."
+            npx electron-builder --config electron-builder.json --mac dmg zip
+          fi
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-packages
+          path: |
+            release/*.dmg
+            release/*.pkg
+            release/*.zip
+
+  build-linux:
+    name: Build Linux (Snap, Flatpak, AppImage, DEB)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install system packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools rpm flatpak
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application bundle
+        env:
+          OPENMIX_BUILD_DIR: ./out
+        run: npm run build:all
+
+      - name: Package Linux (AppImage, DEB, RPM, Snap, Flatpak)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx electron-builder --config electron-builder.json --linux AppImage deb rpm snap
+
+      - name: Upload Linux Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/*.snap
+            release/*.flatpak
+
+  publish-release:
+    name: Publish Release Artifacts
+    needs: [build-windows, build-macos, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-packages
+          path: release
+
+      - name: Download macOS Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-packages
+          path: release
+
+      - name: Download Linux Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: release
+
+      - name: Generate SHA256 Checksums
+        shell: bash
+        run: |
+          cd release
+          sha256sum *.{exe,zip,appx,msix,dmg,pkg,AppImage,deb,rpm,snap,flatpak} 2>/dev/null > SHA256SUMS.txt || true
+
+      - name: Attach Assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          prerelease: false
+          files: |
+            release/*.appx
+            release/*.msix
+            release/*.exe
+            release/*.zip
+            release/*.dmg
+            release/*.pkg
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/*.snap
+            release/*.flatpak
+            release/SHA256SUMS.txt

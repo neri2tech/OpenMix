@@ -65,6 +65,12 @@ import { recordingWatchdog } from './services/recordingWatchdog'
 import { bibleApiService } from './services/bibleApiService'
 import { ndiService } from './services/ndiService'
 import { ptzService } from './services/ptzService'
+import {
+  checkApplicationUpdates,
+  initStoreCompliantAutoUpdates,
+  getDistributionChannel,
+  isStoreDistribution
+} from './services/storeAutoUpdater'
 
 const isDev = !app.isPackaged
 
@@ -836,37 +842,15 @@ function registerHandlers(): void {
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
-    platform: process.platform
+    platform: process.platform,
+    distribution: getDistributionChannel(),
+    isStoreManaged: isStoreDistribution()
   }))
 
   ipcMain.handle(IPC.appPaths, (): AppPaths => paths())
 
   ipcMain.handle(IPC.checkUpdates, async (): Promise<import('../shared/bridge').UpdateCheckResult> => {
-    const currentVersion = app.getVersion()
-    try {
-      const res = await fetch('https://api.github.com/repos/your-username/openmix/releases/latest', {
-        headers: { 'User-Agent': 'OpenMix-App' }
-      })
-      if (!res.ok) {
-        return { hasUpdate: false, currentVersion, error: `GitHub API responded with ${res.status}` }
-      }
-      const data = (await res.json()) as { tag_name?: string; html_url?: string; body?: string }
-      const tag = String(data.tag_name || '').replace(/^v/, '')
-      const hasUpdate = Boolean(tag && tag !== currentVersion)
-      return {
-        hasUpdate,
-        currentVersion,
-        latestVersion: data.tag_name,
-        releaseUrl: data.html_url,
-        releaseNotes: data.body
-      }
-    } catch (err) {
-      return {
-        hasUpdate: false,
-        currentVersion,
-        error: err instanceof Error ? err.message : String(err)
-      }
-    }
+    return checkApplicationUpdates()
   })
 
   /**
@@ -1990,6 +1974,7 @@ app.whenReady().then(async () => {
   }
 
   createWindow()
+  initStoreCompliantAutoUpdates(mainWindow)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

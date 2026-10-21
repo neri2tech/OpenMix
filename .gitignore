@@ -13,7 +13,8 @@ out/
 out2/
 dist/
 release/
-build/
+build/*
+!build/*.plist
 openmix-build/
 .zwork/
 *.tsbuildinfo

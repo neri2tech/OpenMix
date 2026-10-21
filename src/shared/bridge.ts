@@ -42,6 +42,13 @@ export interface DisplaySummary {
   kind: 'screen' | 'window'
 }
 
+export type StoreDistributionType =
+  | 'windows-store'
+  | 'mac-app-store'
+  | 'snap-store'
+  | 'flathub'
+  | 'standalone'
+
 export interface UpdateCheckResult {
   hasUpdate: boolean
   currentVersion: string
@@ -49,6 +56,9 @@ export interface UpdateCheckResult {
   releaseUrl?: string
   releaseNotes?: string
   error?: string
+  isStoreManaged?: boolean
+  storeType?: StoreDistributionType
+  message?: string
 }
 
 export interface NdiSourceSummary {
@@ -235,6 +245,8 @@ export interface AppInfo {
   chrome: string
   node: string
   platform: string
+  distribution?: StoreDistributionType
+  isStoreManaged?: boolean
 }
 
 export interface WebControllerStatus {
