@@ -45,6 +45,7 @@ const TEXT = (
     valign: 'top' | 'middle' | 'bottom'
     maxLines: number
     fixedFontSize: boolean
+    rotation: number
     shadow: { color: string; blur: number; offsetX: number; offsetY: number }
     stroke: { color: string; width: number }
     ticker: boolean
@@ -55,7 +56,7 @@ const TEXT = (
   name: 'Text',
   kind: 'text',
   rect,
-  rotation: 0,
+  rotation: overrides.rotation ?? 0,
   opacity: 1,
   visible: true,
   data: {
@@ -94,6 +95,7 @@ const RECT = (
     strokeWidth: number
     cornerRadius: number
     opacity: number
+    rotation: number
     gradient: TitleShapeLayer['gradient']
     starfield: TitleShapeLayer['starfield']
   }> = {}
@@ -102,7 +104,7 @@ const RECT = (
   name: overrides.starfield ? 'Backdrop' : 'Shape',
   kind: 'shape',
   rect,
-  rotation: 0,
+  rotation: overrides.rotation ?? 0,
   opacity: overrides.opacity ?? 1,
   visible: true,
   data: {
@@ -942,6 +944,231 @@ const bibleSplitCard = template(
   fade(400)
 )
 
+/* --------------------------------------- Bible display (lower-third bars) */
+
+/**
+ * Scripture bars for the on-camera lower third. Every layout binds the
+ * passage to `{{text}}` and the reference to `{{subtext}}` so all of them can
+ * be driven straight from a Bible input without extra setup.
+ */
+
+/** 28. Reference block + cream verse bar — the "JOHN 3:16" stacked look. */
+const bibleSplitBar = template(
+  'preset-bible-split-bar',
+  'Scripture Split Bar (Maroon)',
+  'bible',
+  [
+    RECT({ x: 0.032, y: 0.782, width: 0.128, height: 0.128 }, {
+      shape: 'rectangle',
+      gradient: {
+        type: 'linear',
+        angle: 90,
+        stops: [
+          { offset: 0, color: '#5c1a15' },
+          { offset: 1, color: '#38100d' }
+        ]
+      }
+    }),
+    RECT({ x: 0.158, y: 0.782, width: 0.81, height: 0.128 }, {
+      shape: 'rectangle', fill: '#eadfd9'
+    }),
+    RECT({ x: 0.157, y: 0.782, width: 0.004, height: 0.128 }, {
+      shape: 'rectangle', fill: '#ffffff'
+    }),
+    // Narrow block forces "John" / "3:16" onto two centred lines.
+    TEXT('{{subtext}}', 34, { x: 0.036, y: 0.79, width: 0.12, height: 0.112 }, {
+      align: 'center', paddingX: 4, paddingY: 4, color: '#ffffff', fontWeight: 800,
+      wrap: true, lineHeight: 1.08, valign: 'middle', maxLines: 2, fixedFontSize: true
+    }),
+    TEXT('{{text}}', 31, { x: 0.178, y: 0.79, width: 0.775, height: 0.112 }, {
+      align: 'left', paddingX: 16, paddingY: 6, color: '#16202f', fontWeight: 700,
+      wrap: true, lineHeight: 1.25, valign: 'middle', maxLines: 3, fixedFontSize: true
+    })
+  ],
+  'Dark maroon reference block beside a cream verse bar — reads clearly over any camera shot.',
+  slide('Up', 420)
+)
+
+/** 29. White pill + navy arrow banner, with a logo/book slot on the left. */
+const biblePillArrow = template(
+  'preset-bible-pill-arrow',
+  'Scripture Pill + Arrow',
+  'bible',
+  [
+    RECT({ x: 0.012, y: 0.672, width: 0.976, height: 0.205 }, {
+      shape: 'pill', fill: '#ffffff'
+    }),
+    IMG({ x: 0.018, y: 0.672, width: 0.14, height: 0.205 }, {
+      source: 'logo', placeholderColor: 'rgba(0, 0, 0, 0)', placeholderText: '',
+      filePathField: 'logoFilePath', preserveAspectRatio: true
+    }),
+    TEXT('{{subtext}}', 34, { x: 0.185, y: 0.672, width: 0.78, height: 0.205 }, {
+      align: 'left', paddingX: 12, paddingY: 8, color: '#1f2d3d', fontWeight: 800,
+      fixedFontSize: true
+    }),
+    RECT({ x: 0.175, y: 0.845, width: 0.792, height: 0.132 }, {
+      shape: 'banner', fill: '#2b4256'
+    }),
+    TEXT('{{text}}', 32, { x: 0.205, y: 0.852, width: 0.72, height: 0.118 }, {
+      align: 'center', paddingX: 10, paddingY: 6, color: '#ffffff', fontWeight: 700,
+      wrap: true, lineHeight: 1.25, valign: 'middle', maxLines: 2, fixedFontSize: true
+    })
+  ],
+  'White pill carrying the reference over a navy arrow banner with the verse.',
+  slide('Up', 420)
+)
+
+/** 30. Angled red reference tag above a charcoal scripture bar. */
+const bibleTagBar = template(
+  'preset-bible-tag-bar',
+  'Scripture Tag + Bar (Red)',
+  'bible',
+  [
+    RECT({ x: 0.064, y: 0.628, width: 0.245, height: 0.066 }, {
+      shape: 'rectangle', rotation: -3,
+      gradient: {
+        type: 'linear',
+        angle: 0,
+        stops: [
+          { offset: 0, color: '#c63d2c' },
+          { offset: 1, color: '#94231a' }
+        ]
+      }
+    }),
+    TEXT('{{subtext}}', 30, { x: 0.074, y: 0.628, width: 0.225, height: 0.066 }, {
+      align: 'center', paddingX: 8, paddingY: 4, color: '#ffffff', fontWeight: 800,
+      italic: true, rotation: -3, fixedFontSize: true
+    }),
+    RECT({ x: 0.04, y: 0.694, width: 0.915, height: 0.152 }, {
+      shape: 'rectangle',
+      gradient: {
+        type: 'linear',
+        angle: 90,
+        stops: [
+          { offset: 0, color: '#3b4147' },
+          { offset: 1, color: '#1e2226' }
+        ]
+      }
+    }),
+    TEXT('{{text}}', 32, { x: 0.062, y: 0.7, width: 0.875, height: 0.14 }, {
+      align: 'left', paddingX: 12, paddingY: 8, color: '#ffffff', fontWeight: 700,
+      wrap: true, lineHeight: 1.3, valign: 'middle', maxLines: 3, fixedFontSize: true,
+      shadow: { color: 'rgba(0, 0, 0, 0.5)', blur: 6, offsetX: 0, offsetY: 2 }
+    })
+  ],
+  'Angled red reference tag sitting on a charcoal scripture bar.',
+  slide('Up', 400)
+)
+
+/** 31. Purple rounded pill with a light blue "Scripture Reference" tab. */
+const biblePurplePill = template(
+  'preset-bible-purple-pill',
+  'Scripture Purple Pill',
+  'bible',
+  [
+    RECT({ x: 0.002, y: 0.852, width: 0.03, height: 0.082 }, {
+      shape: 'rounded', cornerRadius: 14, fill: '#dc2626'
+    }),
+    RECT({ x: 0.968, y: 0.852, width: 0.03, height: 0.082 }, {
+      shape: 'rounded', cornerRadius: 14, fill: '#dc2626'
+    }),
+    RECT({ x: 0.028, y: 0.842, width: 0.944, height: 0.1 }, {
+      shape: 'rounded', cornerRadius: 22,
+      gradient: {
+        type: 'linear',
+        angle: 0,
+        stops: [
+          { offset: 0, color: '#5b21b6' },
+          { offset: 0.55, color: '#7c3aed' },
+          { offset: 1, color: '#a21caf' }
+        ]
+      }
+    }),
+    TEXT('{{text}}', 27, { x: 0.056, y: 0.848, width: 0.888, height: 0.088 }, {
+      align: 'left', paddingX: 10, paddingY: 6, color: '#ffffff', fontWeight: 600,
+      wrap: true, lineHeight: 1.28, valign: 'middle', maxLines: 2, fixedFontSize: true
+    }),
+    RECT({ x: 0.04, y: 0.788, width: 0.2, height: 0.05 }, {
+      shape: 'rounded', cornerRadius: 10, fill: '#dbeafe'
+    }),
+    TEXT('{{subtext}}', 21, { x: 0.04, y: 0.788, width: 0.2, height: 0.05 }, {
+      align: 'center', paddingX: 8, paddingY: 6, color: '#1d4ed8', fontWeight: 700,
+      letterSpacing: 1, fixedFontSize: true
+    })
+  ],
+  'Violet scripture pill with red end caps and a light blue reference tab above it.',
+  slide('Up', 400)
+)
+
+/** 32. Teal-to-indigo bar with a gold reference and orange rule. */
+const bibleTealGold = template(
+  'preset-bible-teal-gold',
+  'Scripture Bar (Teal + Gold)',
+  'bible',
+  [
+    RECT({ x: 0.178, y: 0.678, width: 0.812, height: 0.262 }, {
+      shape: 'rectangle',
+      gradient: {
+        type: 'linear',
+        angle: 120,
+        stops: [
+          { offset: 0, color: '#0e7490' },
+          { offset: 0.5, color: '#155e75' },
+          { offset: 1, color: '#1e2a6b' }
+        ]
+      }
+    }),
+    TEXT('{{subtext}}', 33, { x: 0.198, y: 0.696, width: 0.6, height: 0.052 }, {
+      align: 'left', paddingX: 6, paddingY: 4, color: '#ffd400', fontWeight: 800,
+      fixedFontSize: true
+    }),
+    RECT({ x: 0.196, y: 0.752, width: 0.3, height: 0.005 }, {
+      shape: 'rectangle', fill: '#f97316'
+    }),
+    TEXT('{{text}}', 29, { x: 0.198, y: 0.766, width: 0.775, height: 0.16 }, {
+      align: 'left', paddingX: 6, paddingY: 6, color: '#ffffff', fontWeight: 800,
+      wrap: true, lineHeight: 1.34, valign: 'top', maxLines: 4, fixedFontSize: true
+    }),
+    RECT({ x: 0, y: 0.962, width: 0.16, height: 0.007 }, {
+      shape: 'rectangle', fill: '#dc2626'
+    })
+  ],
+  'Teal-to-indigo scripture bar with a gold reference and an orange rule.',
+  slide('Up', 400)
+)
+
+/** 33. Verse with a timecode-style reference and book name, hairline above. */
+const bibleVerseTimecode = template(
+  'preset-bible-verse-timecode',
+  'Scripture Timecode Bar',
+  'bible',
+  [
+    RECT({ x: 0, y: 0.842, width: 1, height: 0.005 }, {
+      shape: 'rectangle', fill: '#dc2626'
+    }),
+    RECT({ x: 0.152, y: 0.858, width: 0.003, height: 0.112 }, {
+      shape: 'rectangle', fill: '#dc2626'
+    }),
+    // The reference doubles as the passage/timecode readout, e.g. "28:19-20".
+    TEXT('{{subtext}}', 46, { x: 0.035, y: 0.854, width: 0.115, height: 0.06 }, {
+      align: 'left', paddingX: 4, paddingY: 4, color: '#ffffff', fontWeight: 800,
+      fixedFontSize: true, shadow: { color: 'rgba(0, 0, 0, 0.6)', blur: 6, offsetX: 0, offsetY: 2 }
+    }),
+    TEXT('{{tag}}', 23, { x: 0.035, y: 0.914, width: 0.115, height: 0.042 }, {
+      align: 'left', paddingX: 4, paddingY: 4, color: '#ffffff', fontWeight: 600,
+      letterSpacing: 1, fixedFontSize: true,
+      shadow: { color: 'rgba(0, 0, 0, 0.6)', blur: 6, offsetX: 0, offsetY: 2 }
+    }),
+    TEXT('{{text}}', 23, { x: 0.168, y: 0.852, width: 0.82, height: 0.124 }, {
+      align: 'left', paddingX: 6, paddingY: 6, color: '#ffffff', fontWeight: 500,
+      wrap: true, lineHeight: 1.32, valign: 'middle', maxLines: 4, fixedFontSize: true,
+      shadow: { color: 'rgba(0, 0, 0, 0.55)', blur: 6, offsetX: 0, offsetY: 2 }
+    })
+  ],
+  'Red hairline with a passage readout, book name and the verse set out to the right.',
+  fade(360)
+)
+
 /* ----------------------------------------------------------- exported list */
 
 export const PRESET_TITLE_TEMPLATES: TitleTemplate[] = [
@@ -971,7 +1198,13 @@ export const PRESET_TITLE_TEMPLATES: TitleTemplate[] = [
   bottomBadge,
   bibleFullScreen,
   bibleWithPresenter,
-  bibleSplitCard
+  bibleSplitCard,
+  bibleSplitBar,
+  biblePillArrow,
+  bibleTagBar,
+  biblePurplePill,
+  bibleTealGold,
+  bibleVerseTimecode
 ]
 
 /** Lookup by id; falls back to the first preset. */

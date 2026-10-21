@@ -6812,5 +6812,662 @@ body.vmix-resizing-col * {
 .vmix-modal-backdrop { pointer-events: auto; }
 .vmix-modal-backdrop > .vmix-modal-window { z-index: 10001; }
 
+/* ==========================================================================
+   Broadcast Production Layout (Aligned with Reference Architecture)
+   ========================================================================== */
+
+/* App Body: Left Navigation Sidebar + Main Workspace */
+.vmix-app-body {
+  display: flex;
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  background: var(--vmix-bg-app, #0b1120);
+}
+
+/* 1. Left Vertical Navigation Sidebar */
+.om-vertical-sidebar {
+  width: 64px;
+  flex: 0 0 64px;
+  background: #090e17;
+  border-right: 1px solid var(--vmix-border, #1e293b);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 8px 6px;
+  user-select: none;
+  z-index: 150;
+}
+
+.om-sidebar-top,
+.om-sidebar-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.om-sidebar-nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 7px 2px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  transition: all 140ms ease;
+  text-decoration: none;
+}
+
+.om-sidebar-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #f1f5f9;
+}
+
+.om-sidebar-nav-btn.is-active {
+  background: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.4);
+}
+
+.om-sidebar-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.om-sidebar-label {
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: -0.2px;
+  line-height: 1;
+}
+
+/* 2. Stream & Record Dedicated Dock */
+.om-stream-record-dock {
+  width: 236px;
+  flex: 0 0 236px;
+  background: #0c121d;
+  border-left: 1px solid var(--vmix-border, #1e293b);
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  gap: 10px;
+  overflow-y: auto;
+  user-select: none;
+}
+
+.om-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.om-dock-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  letter-spacing: -0.2px;
+}
+
+.om-dock-gear-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: color 120ms;
+}
+
+.om-dock-gear-btn:hover {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.om-dock-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.om-dock-btn {
+  height: 38px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 140ms ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  text-align: center;
+}
+
+/* Start Streaming — Coral Red */
+.om-dock-btn--stream {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.om-dock-btn--stream:hover {
+  background: #dc2626;
+  box-shadow: 0 3px 10px rgba(239, 68, 68, 0.45);
+}
+
+.om-dock-btn--stream.is-live {
+  background: #dc2626;
+  animation: om-live-pulse 2s infinite ease-in-out;
+}
+
+/* Start Recording — Crimson / Maroon */
+.om-dock-btn--record {
+  background: #881337;
+  color: #ffffff;
+}
+
+.om-dock-btn--record:hover {
+  background: #9f1239;
+  box-shadow: 0 3px 10px rgba(159, 18, 57, 0.45);
+}
+
+.om-dock-btn--record.is-recording {
+  background: #be123c;
+  animation: om-record-pulse 2s infinite ease-in-out;
+}
+
+.om-record-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  background: #ef4444;
+  border-radius: 50%;
+}
+
+/* Start Output — Vibrant Green */
+.om-dock-btn--output {
+  background: #22c55e;
+  color: #ffffff;
+}
+
+.om-dock-btn--output:hover {
+  background: #16a34a;
+  box-shadow: 0 3px 10px rgba(34, 197, 94, 0.45);
+}
+
+.om-dock-btn--output.is-active {
+  background: #15803d;
+  border-color: #22c55e;
+}
+
+@keyframes om-live-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+  70% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+@keyframes om-record-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(190, 18, 60, 0.7); }
+  70% { box-shadow: 0 0 0 8px rgba(190, 18, 60, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(190, 18, 60, 0); }
+}
+
+/* Output Destinations */
+.om-destinations-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.om-destinations-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.om-destinations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.om-destination-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  background: #161f2e;
+  border: 1px solid #243144;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.om-destination-row:hover {
+  background: #1c2738;
+  border-color: #334155;
+}
+
+.om-destination-row.is-enabled {
+  border-color: rgba(37, 99, 235, 0.4);
+}
+
+.om-dest-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  margin-right: 8px;
+}
+
+.om-dest-icon--youtube {
+  color: #ef4444;
+}
+
+.om-dest-icon--facebook {
+  color: #3b82f6;
+}
+
+.om-dest-icon--rtmp {
+  color: #06b6d4;
+}
+
+.om-dest-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.om-dest-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+  line-height: 1.2;
+}
+
+.om-dest-status {
+  font-size: 9.5px;
+  color: #94a3b8;
+  line-height: 1.2;
+}
+
+.om-dest-switch {
+  width: 32px;
+  height: 18px;
+  border-radius: 10px;
+  background: #334155;
+  position: relative;
+  transition: background 160ms ease;
+  flex-shrink: 0;
+}
+
+.om-dest-switch.is-checked {
+  background: #22c55e;
+}
+
+.om-switch-handle {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  transition: transform 160ms ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.om-dest-switch.is-checked .om-switch-handle {
+  transform: translateX(14px);
+}
+
+/* 3. Preview & Program Header Badges */
+.vmix-monitor__title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.om-monitor-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  color: #ffffff;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.om-monitor-badge--preview {
+  background: #06b6d4;
+  box-shadow: 0 1px 4px rgba(6, 182, 212, 0.4);
+}
+
+.om-monitor-badge--program {
+  background: #ef4444;
+  box-shadow: 0 1px 4px rgba(239, 68, 68, 0.4);
+}
+
+.om-header-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid #ef4444;
+  color: #f87171;
+  flex-shrink: 0;
+}
+
+.om-live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: #ef4444;
+  border-radius: 50%;
+  animation: om-live-pulse 1.4s infinite ease-in-out;
+}
+
+.om-header-timer {
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fca5a5;
+  background: rgba(0, 0, 0, 0.35);
+  padding: 1px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+/* 4. On-Screen Dual LED Audio Level Meters */
+.vmix-screen-audio-meter {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 8px;
+  width: 32px;
+  background: rgba(11, 17, 32, 0.85);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  display: flex;
+  gap: 3px;
+  padding: 4px 3px;
+  z-index: 10;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.vmix-screen-meter-ticks {
+  width: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 7.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-align: right;
+  line-height: 1;
+}
+
+.vmix-screen-meter-bars {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+  height: 100%;
+}
+
+.vmix-screen-meter-track {
+  flex: 1;
+  height: 100%;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 1.5px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.vmix-screen-meter-fill {
+  width: 100%;
+  background: linear-gradient(
+    to top,
+    #22c55e 0%,
+    #22c55e 65%,
+    #eab308 65%,
+    #eab308 85%,
+    #ef4444 85%,
+    #ef4444 100%
+  );
+  border-radius: 1.5px;
+  transition: height 60ms linear;
+}
+
+/* 5. Monitor Bottom Telemetry & Tools Bar */
+.vmix-monitor-bottom-bar {
+  height: 26px;
+  background: #090e17;
+  border-top: 1px solid var(--vmix-border, #1e293b);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  user-select: none;
+}
+
+.vmix-monitor-bottom-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.vmix-monitor-format-badge {
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.vmix-monitor-bottom-sep {
+  color: #475569;
+  font-size: 10px;
+}
+
+.vmix-monitor-bottom-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vmix-monitor-bottom-tools {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.vmix-monitor-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #94a3b8;
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 120ms;
+}
+
+.vmix-monitor-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.vmix-tool-label {
+  font-size: 9.5px;
+}
+
+/* 6. Center Transition Column Upgrades */
+.vmix-trans-header-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  text-align: center;
+  display: block;
+  margin-bottom: 4px;
+}
+
+.vmix-trans-btn--cut-prominent {
+  background: #2563eb !important;
+  color: #ffffff !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  height: 32px !important;
+  border-radius: 5px !important;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.4) !important;
+  border: none !important;
+}
+
+.vmix-trans-btn--cut-prominent:hover {
+  background: #1d4ed8 !important;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.55) !important;
+}
+
+.vmix-trans-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 4px 0;
+}
+
+.vmix-tbar-duration {
+  font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #38bdf8;
+}
+
+.vmix-trans-action-row {
+  display: flex;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.vmix-trans-action-btn--auto {
+  flex: 1;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  height: 28px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 120ms;
+}
+
+.vmix-trans-action-btn--auto:hover {
+  background: #27354a;
+  border-color: #475569;
+}
+
+.vmix-trans-action-btn--take {
+  flex: 1;
+  background: #2563eb;
+  border: none;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  height: 28px;
+  border-radius: 4px;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+  transition: all 120ms;
+}
+
+.vmix-trans-action-btn--take:hover {
+  background: #1d4ed8;
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.5);
+}
+
+/* Light Theme overrides for new components */
+[data-theme="light"] .om-vertical-sidebar {
+  background: #f1f5f9;
+  border-right-color: #cbd5e1;
+}
+
+[data-theme="light"] .om-sidebar-nav-btn {
+  color: #475569;
+}
+
+[data-theme="light"] .om-sidebar-nav-btn:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+[data-theme="light"] .om-stream-record-dock {
+  background: #f8fafc;
+  border-left-color: #cbd5e1;
+}
+
+[data-theme="light"] .om-dock-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .om-destination-row {
+  background: #ffffff;
+  border-color: #e2e8f0;
+}
+
+[data-theme="light"] .om-dest-name {
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-monitor-bottom-bar {
+  background: #f8fafc;
+  border-top-color: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-monitor-bottom-name {
+  color: #0f172a;
+}
+
+
 
 

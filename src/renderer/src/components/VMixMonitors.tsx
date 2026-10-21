@@ -1,6 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import type { ProjectState, TransitionKind } from '@shared/types'
-import { OVERLAY_CHANNELS } from '@shared/types'
 import { formatChord } from '@engine/shortcuts'
 import { formatTransitionLabel } from '@engine/transitions'
 import { levelToMeter } from '@engine/audio'
@@ -10,11 +9,15 @@ import {
   IconPalette,
   IconVolumeMax,
   IconSettings,
-  IconPlay,
-  IconCut
+  IconCut,
+  IconCamera,
+  IconLayers,
+  IconMaximize
 } from './icons/UntitledIcons'
 import { VMixScopeOverlay, type ScopeMode } from './VMixScopeOverlay'
 import { PanelDivider } from './PanelDivider'
+import { VMixStreamRecordDock } from './VMixStreamRecordDock'
+import { notify } from './VMixNotificationToast'
 import {
   getRecordStartedAt,
   getStreamStartedAt,
@@ -78,25 +81,137 @@ function useSlotMonitorSize(targetAspect: number, headerHeight = 24) {
 }
 
 /**
- * vMix Dual Monitors & Center Transition Column.
- *
- * Left: Preview Monitor (Orange header banner).
- * Center: Transition Column (Quick Play, Cut, Transitions, FTB, Overlays 1-4, Vertical T-Bar).
- * Right: Program Monitor (Green header banner).
+ * On-Screen Vertical Dual LED Audio Meter with authentic broadcast dB ticks:
+ * 0, -6, -12, -24, -40, -60 dB. Overlays the left edge of the video monitor frame.
+ */
+function VMixScreenAudioMeter({
+  inputId,
+  isProgram = false,
+  state
+}: {
+  inputId?: string
+  isProgram?: boolean
+  state: ProjectState
+}): React.JSX.Element {
+  const [levels, setLevels] = useState<{ left: number; right: number }>({ left: 0, right: 0 })
+
+  useEffect(() => {
+    let raf = 0
+    const sample = (): void => {
+      let l = 0
+      let r = 0
+      if (isProgram) {
+        const masterGetter = (
+          window as unknown as { __openmixAudioMasterPeak?: () => number }
+        ).__openmixAudioMasterPeak
+        const probe = (
+          window as unknown as { __openmixAudioPeaks?: () => Map<string, number> }
+        ).__openmixAudioPeaks
+        let peak = masterGetter ? masterGetter() : 0
+        if (peak === 0 && probe) {
+          const peaks = probe()
+          peak = Math.max(0, ...peaks.values())
+        }
+        if (!state.audio.masterMuted && peak > 0.001) {
+          const norm = levelToMeter(peak)
+          l = norm
+          r = Math.min(1, norm * 0.94)
+        }
+      } else if (inputId) {
+        const probe = (
+          window as unknown as { __openmixAudioPeaks?: () => Map<string, number> }
+        ).__openmixAudioPeaks
+        const ch = state.audio.channels.find((c) => c.inputId === inputId)
+        if (probe && ch && !ch.muted) {
+          const peak = probe().get(inputId) ?? 0
+          if (peak > 0.001) {
+            const norm = levelToMeter(peak)
+            l = norm
+            r = Math.min(1, norm * 0.94)
+          }
+        }
+      }
+      setLevels({ left: l, right: r })
+      raf = requestAnimationFrame(sample)
+    }
+    raf = requestAnimationFrame(sample)
+    return () => cancelAnimationFrame(raf)
+  }, [inputId, isProgram, state.audio.masterMuted, state.audio.channels])
+
+  return (
+    <div className="vmix-screen-audio-meter" aria-label="Audio level meter">
+      <div className="vmix-screen-meter-ticks">
+        <span>0</span>
+        <span>-6</span>
+        <span>-12</span>
+        <span>-24</span>
+        <span>-40</span>
+        <span>-60</span>
+      </div>
+      <div className="vmix-screen-meter-bars">
+        <div className="vmix-screen-meter-track">
+          <div
+            className="vmix-screen-meter-fill"
+            style={{ height: `${Math.round(levels.left * 100)}%` }}
+          />
+        </div>
+        <div className="vmix-screen-meter-track">
+          <div
+            className="vmix-screen-meter-fill"
+            style={{ height: `${Math.round(levels.right * 100)}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export interface VMixMonitorsProps {
+  state: ProjectState
+  dispatch: React.Dispatch<Action>
+  engine: Engine
+  onOpenInputSettings: (inputId: string) => void
+  onOpenProductionClock?: () => void
+  streamControls?: {
+    start: (channelId?: number) => Promise<void>
+    stop: (channelId?: number) => Promise<void>
+    isStreaming: boolean
+    activeChannels: number[]
+  } | null
+  recordControls?: {
+    start: (overrideSettings?: Partial<import('@shared/types').RecordSettings>) => Promise<void>
+    stop: () => Promise<void>
+    isRecording: boolean
+  } | null
+  onOpenStreamingSettings?: () => void
+  onOpenRecordingSettings?: () => void
+  onToggleExternalOutput?: () => void
+  isExternalActive?: boolean
+  onOpenMultiview?: () => void
+}
+
+/**
+ * OpenMix Dual Monitors & Center Transition Column with integrated Stream & Record dock.
+ * Matches broadcast studio layout from the design contract:
+ * - Left: Preview Monitor with Cyan banner, dB audio meter, telemetry bar.
+ * - Center: Transition Column with royal blue Cut, transition grid, T-Bar, AUTO/TAKE.
+ * - Right: Program Monitor with Red banner, LIVE elapsed timer, dB meter, telemetry bar.
+ * - Far Right: Stream & Record dock with 3 large action buttons and output destinations.
  */
 export function VMixMonitors({
   state,
   dispatch,
   engine,
   onOpenInputSettings,
-  onOpenProductionClock
-}: {
-  state: ProjectState
-  dispatch: React.Dispatch<Action>
-  engine: Engine
-  onOpenInputSettings: (inputId: string) => void
-  onOpenProductionClock?: () => void
-}): React.JSX.Element {
+  onOpenProductionClock,
+  streamControls = null,
+  recordControls = null,
+  onOpenStreamingSettings = () => {},
+  onOpenRecordingSettings = () => {},
+  onToggleExternalOutput = () => {},
+  isExternalActive = false,
+  onOpenMultiview = () => {}
+}: VMixMonitorsProps): React.JSX.Element {
   const monitorsWrapRef = useRef<HTMLDivElement | null>(null)
   const [monitorRatio, setMonitorRatio] = useState<number>(() => {
     if (typeof localStorage !== 'undefined') {
@@ -114,8 +229,9 @@ export function VMixMonitors({
       ? state.output.width / state.output.height
       : 16 / 9
 
-  const [previewSlotRef, previewSize] = useSlotMonitorSize(outputAspect, 24)
-  const [programSlotRef, programSize] = useSlotMonitorSize(outputAspect, 24)
+  // 54px accounts for the 28px top header and 26px bottom telemetry bar
+  const [previewSlotRef, previewSize] = useSlotMonitorSize(outputAspect, 54)
+  const [programSlotRef, programSize] = useSlotMonitorSize(outputAspect, 54)
 
   const previewScene = state.scenes.find((s) => s.id === state.switcher.previewSceneId)
   const programScene = state.scenes.find((s) => s.id === state.switcher.programSceneId)
@@ -133,6 +249,31 @@ export function VMixMonitors({
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false)
   const scopeMenuRef = useRef<HTMLDivElement | null>(null)
 
+  // Live broadcast elapsed timer
+  const [broadcastTimer, setBroadcastTimer] = useState('00:00:00')
+  const [isLiveActive, setIsLiveActive] = useState(false)
+
+  useEffect(() => {
+    const update = (): void => {
+      const strStart = getStreamStartedAt()
+      const recStart = getRecordStartedAt()
+      const activeStart = strStart || recStart
+      setIsLiveActive(Boolean(strStart || recStart))
+      if (activeStart) {
+        setBroadcastTimer(formatDuration((Date.now() - activeStart) / 1000))
+      } else {
+        setBroadcastTimer('00:00:00')
+      }
+    }
+    update()
+    const timer = setInterval(update, 500)
+    const unsub = subscribeBroadcastTime(update)
+    return () => {
+      clearInterval(timer)
+      unsub()
+    }
+  }, [])
+
   useEffect(() => {
     const handleDocClick = (e: MouseEvent): void => {
       if (scopeMenuRef.current && !scopeMenuRef.current.contains(e.target as Node)) {
@@ -143,13 +284,37 @@ export function VMixMonitors({
     return () => document.removeEventListener('click', handleDocClick)
   }, [])
 
+  const handleSnapshot = useCallback((canvas: HTMLCanvasElement | null, prefix: string): void => {
+    if (!canvas) return
+    try {
+      const dataUrl = canvas.toDataURL('image/png')
+      const a = document.createElement('a')
+      a.href = dataUrl
+      a.download = `${prefix.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}.png`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      notify({
+        type: 'success',
+        title: 'Snapshot Saved',
+        message: `Saved ${prefix} frame to downloads.`
+      })
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Snapshot Failed',
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }, [])
+
   const previewTitle = previewInput
     ? `${previewInputIdx + 1}  ${previewInput.name}`
-    : previewScene?.name ?? 'Preview'
+    : previewScene?.name ?? 'Camera 1'
 
   const programTitle = programInput
     ? `${programInputIdx + 1}  ${programInput.name}`
-    : programScene?.name ?? 'Program'
+    : programScene?.name ?? 'Live Output'
 
   return (
     <div className="vmix-monitors-wrap" ref={monitorsWrapRef}>
@@ -163,121 +328,173 @@ export function VMixMonitors({
           className="vmix-monitor vmix-monitor--preview"
           style={previewSize ? { width: previewSize.width, height: previewSize.height } : undefined}
         >
-          <div className="vmix-monitor__header vmix-monitor__header--orange">
-            <div className="vmix-monitor__title" title={previewTitle}>
-              {previewTitle}
-            </div>
-          <div className="vmix-monitor__header-icons" ref={scopeMenuRef} style={{ position: 'relative' }}>
-            <span
-              className="vmix-monitor__header-badge"
-              title={`Output Format: ${state.output.width}×${state.output.height} @ ${state.output.fps}fps`}
-            >
-              {state.output.width}×{state.output.height} <span style={{ opacity: 0.75 }}>{state.output.fps}p</span>
-            </span>
-            <button
-              className={`vmix-icon-btn ${scopeMode !== 'none' || scopeMenuOpen ? 'is-active' : ''}`}
-              title="Waveform & Vectorscope (User Guide p. 233-236)"
-              onClick={(e) => {
-                e.stopPropagation()
-                setScopeMenuOpen((v) => !v)
-              }}
-            >
-              <IconPalette size={13} />
-            </button>
-            {scopeMenuOpen && (
-              <div className="vmix-dropdown-menu" style={{ right: 0, top: '100%', minWidth: 160 }}>
-                <button
-                  onClick={() => {
-                    setScopeMode('none')
-                    setScopeMenuOpen(false)
-                  }}
-                >
-                  Off (Normal Video)
-                </button>
-                <button
-                  onClick={() => {
-                    setScopeMode('waveform-rgb')
-                    setScopeMenuOpen(false)
-                  }}
-                >
-                  Waveform RGB
-                </button>
-                <button
-                  onClick={() => {
-                    setScopeMode('waveform-y')
-                    setScopeMenuOpen(false)
-                  }}
-                >
-                  Waveform Y (Luma)
-                </button>
-                <button
-                  onClick={() => {
-                    setScopeMode('parade-rgb')
-                    setScopeMenuOpen(false)
-                  }}
-                >
-                  Parade RGB
-                </button>
-                <button
-                  onClick={() => {
-                    setScopeMode('vectorscope')
-                    setScopeMenuOpen(false)
-                  }}
-                >
-                  Vectorscope
-                </button>
-                <button
-                  onClick={() => {
-                    setScopeMenuOpen(false)
-                    const colourInput = state.inputs.find((i) => i.kind === 'colour')
-                    if (colourInput) {
-                      dispatch({ type: 'layer/sendToPreview', inputId: colourInput.id })
-                    }
-                  }}
-                >
-                  Color Bars Test
-                </button>
+          {/* Header with Cyan Preview Pill Banner */}
+          <div className="vmix-monitor__header vmix-monitor__header--cyan">
+            <div className="vmix-monitor__title-group">
+              <span className="om-monitor-badge om-monitor-badge--preview">PREVIEW</span>
+              <div className="vmix-monitor__title" title={previewTitle}>
+                {previewTitle}
               </div>
-            )}
-            <button
-              className="vmix-icon-btn"
-              title="Audio monitor"
-              onClick={() => {
-                if (previewInput) {
-                  dispatch({ type: 'audio/toggleSolo', inputId: previewInput.id })
-                }
-              }}
-            >
-              <IconVolumeMax size={13} />
-            </button>
-            <button
-              className="vmix-icon-btn"
-              title="Input settings"
-              onClick={() => {
-                if (previewInputId) onOpenInputSettings(previewInputId)
-              }}
-            >
-              <IconSettings size={13} />
-            </button>
+            </div>
+            <div className="vmix-monitor__header-icons" ref={scopeMenuRef} style={{ position: 'relative' }}>
+              <button
+                className={`vmix-icon-btn ${scopeMode !== 'none' || scopeMenuOpen ? 'is-active' : ''}`}
+                title="Waveform & Vectorscope"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setScopeMenuOpen((v) => !v)
+                }}
+              >
+                <IconPalette size={13} />
+              </button>
+              {scopeMenuOpen && (
+                <div className="vmix-dropdown-menu" style={{ right: 0, top: '100%', minWidth: 160 }}>
+                  <button
+                    onClick={() => {
+                      setScopeMode('none')
+                      setScopeMenuOpen(false)
+                    }}
+                  >
+                    Off (Normal Video)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setScopeMode('waveform-rgb')
+                      setScopeMenuOpen(false)
+                    }}
+                  >
+                    Waveform RGB
+                  </button>
+                  <button
+                    onClick={() => {
+                      setScopeMode('waveform-y')
+                      setScopeMenuOpen(false)
+                    }}
+                  >
+                    Waveform Y (Luma)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setScopeMode('parade-rgb')
+                      setScopeMenuOpen(false)
+                    }}
+                  >
+                    Parade RGB
+                  </button>
+                  <button
+                    onClick={() => {
+                      setScopeMode('vectorscope')
+                      setScopeMenuOpen(false)
+                    }}
+                  >
+                    Vectorscope
+                  </button>
+                  <button
+                    onClick={() => {
+                      setScopeMenuOpen(false)
+                      const colourInput = state.inputs.find((i) => i.kind === 'colour')
+                      if (colourInput) {
+                        dispatch({ type: 'layer/sendToPreview', inputId: colourInput.id })
+                      }
+                    }}
+                  >
+                    Color Bars Test
+                  </button>
+                </div>
+              )}
+              <button
+                className="vmix-icon-btn"
+                title="Audio solo monitor"
+                onClick={() => {
+                  if (previewInput) {
+                    dispatch({ type: 'audio/toggleSolo', inputId: previewInput.id })
+                  }
+                }}
+              >
+                <IconVolumeMax size={13} />
+              </button>
+              <button
+                className="vmix-icon-btn"
+                title="Input settings"
+                onClick={() => {
+                  if (previewInputId) onOpenInputSettings(previewInputId)
+                }}
+              >
+                <IconSettings size={13} />
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div className="vmix-monitor__screen">
-          <div className="vmix-monitor__frame">
-            <canvas className="vmix-monitor__canvas" ref={engine.attachPreviewCanvas} />
-            {state.safeAreas && <SafeAreaGuides />}
-            {scopeMode !== 'none' && (
-              <VMixScopeOverlay
-                mode={scopeMode}
-                previewCanvas={engine.getPreviewCanvas()}
-                onClose={() => setScopeMode('none')}
-              />
-            )}
-            {!previewScene && <div className="vmix-monitor__empty">No Preview Input</div>}
+          {/* Screen Frame with Video Canvas + On-Screen LED Meter Overlay */}
+          <div className="vmix-monitor__screen">
+            <div className="vmix-monitor__frame">
+              <canvas className="vmix-monitor__canvas" ref={engine.attachPreviewCanvas} />
+              <VMixScreenAudioMeter inputId={previewInputId} state={state} />
+              {state.safeAreas && <SafeAreaGuides />}
+              {scopeMode !== 'none' && (
+                <VMixScopeOverlay
+                  mode={scopeMode}
+                  previewCanvas={engine.getPreviewCanvas()}
+                  onClose={() => setScopeMode('none')}
+                />
+              )}
+              {!previewScene && <div className="vmix-monitor__empty">No Preview Input</div>}
+            </div>
+          </div>
+
+          {/* Preview Monitor Bottom Telemetry & Tools Bar */}
+          <div className="vmix-monitor-bottom-bar">
+            <div className="vmix-monitor-bottom-info">
+              <span className="vmix-monitor-format-badge">
+                {state.output.width}×{state.output.height} {state.output.fps} FPS
+              </span>
+              <span className="vmix-monitor-bottom-sep">|</span>
+              <span className="vmix-monitor-bottom-name" title={previewTitle}>
+                {previewTitle}
+              </span>
+            </div>
+            <div className="vmix-monitor-bottom-tools">
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Snapshot (Save PNG frame)"
+                onClick={() => handleSnapshot(engine.getPreviewCanvas(), 'Preview')}
+              >
+                <IconCamera size={12} />
+                <span className="vmix-tool-label">Snap</span>
+              </button>
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Multiview / PIP"
+                onClick={onOpenMultiview}
+              >
+                <IconLayers size={12} />
+                <span className="vmix-tool-label">PIP</span>
+              </button>
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Fullscreen Output"
+                onClick={onToggleExternalOutput}
+              >
+                <IconMaximize size={12} />
+                <span className="vmix-tool-label">Full</span>
+              </button>
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Preview Input Settings"
+                onClick={() => {
+                  if (previewInputId) onOpenInputSettings(previewInputId)
+                }}
+              >
+                <IconSettings size={12} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
 
       {/* Resizable Divider between Preview Monitor and Transition Column */}
       <PanelDivider
@@ -336,20 +553,26 @@ export function VMixMonitors({
           className={`vmix-monitor vmix-monitor--program ${state.switcher.ftb ? 'is-ftb' : ''}`}
           style={programSize ? { width: programSize.width, height: programSize.height } : undefined}
         >
-          <div className="vmix-monitor__header vmix-monitor__header--green">
-            <div className="vmix-monitor__title" title={programTitle}>
-              {programTitle}
+          {/* Header with Red Program Banner, Live Pill, and Timer */}
+          <div className="vmix-monitor__header vmix-monitor__header--red">
+            <div className="vmix-monitor__title-group">
+              <span className="om-monitor-badge om-monitor-badge--program">PROGRAM</span>
+              {isLiveActive ? (
+                <span className="om-header-live-badge">
+                  <span className="om-live-dot" /> LIVE
+                </span>
+              ) : null}
+              <span className="om-header-timer" title="Live Broadcast Timer">
+                🔴 {broadcastTimer}
+              </span>
+              <div className="vmix-monitor__title" title={programTitle}>
+                {programTitle}
+              </div>
             </div>
             <div className="vmix-monitor__header-icons">
-              <span
-                className="vmix-monitor__header-badge"
-                title={`Output Format: ${state.output.width}×${state.output.height} @ ${state.output.fps}fps`}
-              >
-                {state.output.width}×{state.output.height} <span style={{ opacity: 0.75 }}>{state.output.fps}p</span>
-              </span>
               <button
                 className="vmix-icon-btn"
-                title="Program settings"
+                title="Program Settings"
                 onClick={() => {
                   if (programInputId) onOpenInputSettings(programInputId)
                 }}
@@ -359,9 +582,11 @@ export function VMixMonitors({
             </div>
           </div>
 
+          {/* Screen Frame with Video Canvas + Master Audio LED Meter Overlay */}
           <div className="vmix-monitor__screen">
             <div className="vmix-monitor__frame">
               <canvas className="vmix-monitor__canvas" ref={engine.attachProgramCanvas} />
+              <VMixScreenAudioMeter isProgram state={state} />
               {state.safeAreas && <SafeAreaGuides />}
               {state.switcher.ftb && <div className="vmix-monitor__empty is-ftb-banner">FTB (Fade To Black)</div>}
               {!programScene && !state.switcher.ftb && (
@@ -369,8 +594,72 @@ export function VMixMonitors({
               )}
             </div>
           </div>
+
+          {/* Program Monitor Bottom Telemetry & Tools Bar */}
+          <div className="vmix-monitor-bottom-bar">
+            <div className="vmix-monitor-bottom-info">
+              <span className="vmix-monitor-format-badge">
+                {state.output.width}×{state.output.height} {state.output.fps} FPS
+              </span>
+              <span className="vmix-monitor-bottom-sep">|</span>
+              <span className="vmix-monitor-bottom-name" title={programTitle}>
+                🔴 Live Output
+              </span>
+            </div>
+            <div className="vmix-monitor-bottom-tools">
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Snapshot (Save PNG frame)"
+                onClick={() => handleSnapshot(engine.getProgramCanvas(), 'Program')}
+              >
+                <IconCamera size={12} />
+                <span className="vmix-tool-label">Snap</span>
+              </button>
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Multiview / PIP"
+                onClick={onOpenMultiview}
+              >
+                <IconLayers size={12} />
+                <span className="vmix-tool-label">PIP</span>
+              </button>
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Toggle Fullscreen Program"
+                onClick={onToggleExternalOutput}
+              >
+                <IconMaximize size={12} />
+                <span className="vmix-tool-label">Full</span>
+              </button>
+              <button
+                type="button"
+                className="vmix-monitor-tool-btn"
+                title="Program Input Settings"
+                onClick={() => {
+                  if (programInputId) onOpenInputSettings(programInputId)
+                }}
+              >
+                <IconSettings size={12} />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* Far Right: Stream & Record Dock */}
+      <VMixStreamRecordDock
+        state={state}
+        dispatch={dispatch}
+        streamControls={streamControls}
+        recordControls={recordControls}
+        onOpenStreamingSettings={onOpenStreamingSettings}
+        onOpenRecordingSettings={onOpenRecordingSettings}
+        onToggleExternalOutput={onToggleExternalOutput}
+        isExternalActive={isExternalActive}
+      />
     </div>
   )
 }
@@ -458,19 +747,6 @@ function VMixTransitionColumn({
     dispatch({ type: 'bus/cut' })
   }
 
-  const handleQuickPlay = (): void => {
-    // Quick play sends preview to program with transition and resumes if paused
-    const previewScene = state.scenes.find((s) => s.id === state.switcher.previewSceneId)
-    const previewInputId = previewScene?.layers[0]?.inputId
-    if (previewInputId) {
-      const input = state.inputs.find((i) => i.id === previewInputId)
-      if (input?.paused) {
-        dispatch({ type: 'input/togglePause', inputId: previewInputId })
-      }
-    }
-    dispatch({ type: 'bus/auto', now: performance.now() })
-  }
-
   const handleAutoTransition = (kind: TransitionKind, durationMs = 500): void => {
     dispatch({ type: 'transition/setKind', kind })
     dispatch({ type: 'transition/setDuration', durationMs })
@@ -537,179 +813,133 @@ function VMixTransitionColumn({
 
   return (
     <div className="vmix-trans-col">
-      <button
-        className="vmix-trans-btn"
-        onClick={handleQuickPlay}
-        disabled={state.locked || !canSwitch}
-        title="Quick Play — Transition and play preview"
-      >
-        <IconPlay size={10} style={{ marginRight: 4 }} /> Quick Play
-      </button>
-
-      <button
-        className="vmix-trans-btn vmix-trans-btn--cut"
-        onClick={handleCut}
-        disabled={state.locked || !canSwitch}
-        title={`Cut — ${formatChord('enter')}`}
-      >
-        <IconCut size={11} style={{ marginRight: 4 }} /> Cut
-      </button>
-
-      {/* 4 Configurable Transition Slots (vMix authentic: effect + duration picker) */}
-      {slots.map((slot) => {
-        const isMenuOpen = openMenu === `slot-${slot.id}`
-        const isActive =
-          state.switcher.transition !== null &&
-          state.switcher.transition.kind === slot.kind
-
-        return (
-          <div key={slot.id} className="vmix-trans-btn-split" style={{ position: 'relative' }}>
-            <button
-              className={`vmix-trans-btn ${isActive ? 'is-active' : ''}`}
-              onClick={() => handleAutoTransition(slot.kind, slot.duration)}
-              disabled={state.locked || !canSwitch}
-              title={`${formatTransitionLabel(slot.kind)} ${slot.duration}ms — Click to transition`}
-            >
-              {formatTransitionLabel(slot.kind)}
-            </button>
-            <button
-              className="vmix-trans-arrow"
-              onClick={(e) => {
-                e.stopPropagation()
-                setOpenMenu(isMenuOpen ? null : `slot-${slot.id}`)
-              }}
-              title={`Configure Transition ${slot.id} Effect & Duration`}
-            >
-              ▾
-            </button>
-            {isMenuOpen && (
-              <div
-                className="vmix-dropdown-menu"
-                style={{
-                  position: 'absolute',
-                  right: '100%',
-                  top: 0,
-                  minWidth: 140,
-                  maxHeight: 260,
-                  overflowY: 'auto',
-                  zIndex: 100
-                }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div
-                  style={{
-                    padding: '3px 8px',
-                    fontSize: 9,
-                    fontWeight: 700,
-                    color: '#94a3b8',
-                    borderBottom: '1px solid #334155'
-                  }}
-                >
-                  EFFECT:
-                </div>
-                {allTransitions.map((k) => (
-                  <button
-                    key={k}
-                    className={slot.kind === k ? 'is-active' : ''}
-                    onClick={() => {
-                      updateSlot(slot.id, { kind: k })
-                    }}
-                  >
-                    {formatTransitionLabel(k)}
-                  </button>
-                ))}
-                <div
-                  style={{
-                    padding: '3px 8px',
-                    fontSize: 9,
-                    fontWeight: 700,
-                    color: '#94a3b8',
-                    borderTop: '1px solid #334155',
-                    borderBottom: '1px solid #334155',
-                    marginTop: 2
-                  }}
-                >
-                  DURATION:
-                </div>
-                {durationOptions.map((ms) => (
-                  <button
-                    key={ms}
-                    className={slot.duration === ms ? 'is-active' : ''}
-                    onClick={() => {
-                      updateSlot(slot.id, { duration: ms })
-                      setOpenMenu(null)
-                    }}
-                  >
-                    {ms}ms
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )
-      })}
-
-      {/* Auto Transition Button (vMix authentic: triggers primary/selected transition) */}
-      <button
-        className="vmix-trans-btn vmix-trans-btn--auto"
-        onClick={handleAuto}
-        disabled={state.locked || !canSwitch}
-        title={`Auto — Auto transition to Program (${formatChord('space')})`}
-      >
-        Auto
-      </button>
-
-      <button
-        className={`vmix-trans-btn vmix-trans-btn--ftb ${state.switcher.ftb ? 'is-active' : ''}`}
-        onClick={() => dispatch({ type: 'bus/ftb' })}
-        title={`FTB — Fade to black (${formatChord('f')})`}
-      >
-        FTB
-      </button>
-
-      {/* Program Master Audio Playing Indicator (meter bar monitoring only, no controls) */}
-      <VMixMasterAudioIndicator state={state} />
-
-      {/* Overlay toggle buttons 1 … 10 */}
-      <div className="vmix-overlay-buttons">
-        {OVERLAY_CHANNELS.map((channel) => {
-          const overlay = state.overlays.find((o) => o.channel === channel)
-          const isAssigned = Boolean(overlay?.inputId)
-          const isOnAir = isAssigned && Boolean(overlay?.active)
-          return (
-            <button
-              key={channel}
-              className={`vmix-overlay-btn ${isOnAir ? 'is-active' : isAssigned ? 'is-assigned' : ''}`}
-              disabled={state.locked}
-              onClick={() => {
-                const previewScene = state.scenes.find(
-                  (s) => s.id === state.switcher.previewSceneId
-                )
-                const fallbackInputId =
-                  previewScene?.layers[0]?.inputId ??
-                  state.scenes.find((s) => s.id === state.switcher.programSceneId)?.layers[0]?.inputId ??
-                  state.inputs[0]?.id
-                dispatch({ type: 'overlay/toggleOnAir', channel, fallbackInputId })
-              }}
-              title={
-                isOnAir
-                  ? `Overlay ${channel}: ON AIR on Program (Click to take OFF AIR, key: ${formatChord(channel === 10 ? '0' : String(channel))})`
-                  : isAssigned
-                  ? `Overlay ${channel}: Assigned (Click to take ON AIR, key: ${formatChord(channel === 10 ? '0' : String(channel))})`
-                  : `Overlay ${channel}: Unassigned (Click to assign preview and take ON AIR, key: ${formatChord(channel === 10 ? '0' : String(channel))})`
-              }
-            >
-              {channel}
-            </button>
-          )
-        })}
+      <div className="vmix-trans-header">
+        <span className="vmix-trans-header-title">Transition</span>
       </div>
 
-      {/* Horizontal Broadcast T-Bar Crossfader (Preview to Program) */}
+      {/* Prominent Broadcast Cut Button (Vibrant Blue) */}
+      <button
+        className="vmix-trans-btn vmix-trans-btn--cut-prominent"
+        onClick={handleCut}
+        disabled={state.locked || !canSwitch}
+        title={`Cut — Immediate switch to Program (${formatChord('enter')})`}
+      >
+        <IconCut size={13} style={{ marginRight: 6 }} /> Cut
+      </button>
+
+      {/* Transition Grid: Fade, Merge, Wipe, Stinger, FTB */}
+      <div className="vmix-trans-grid">
+        {slots.map((slot) => {
+          const isMenuOpen = openMenu === `slot-${slot.id}`
+          const isActive =
+            state.switcher.transition !== null &&
+            state.switcher.transition.kind === slot.kind
+
+          return (
+            <div key={slot.id} className="vmix-trans-btn-split" style={{ position: 'relative' }}>
+              <button
+                className={`vmix-trans-btn ${isActive ? 'is-active' : ''}`}
+                onClick={() => handleAutoTransition(slot.kind, slot.duration)}
+                disabled={state.locked || !canSwitch}
+                title={`${formatTransitionLabel(slot.kind)} ${slot.duration}ms — Click to transition`}
+              >
+                {formatTransitionLabel(slot.kind)}
+              </button>
+              <button
+                className="vmix-trans-arrow"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setOpenMenu(isMenuOpen ? null : `slot-${slot.id}`)
+                }}
+                title={`Configure Transition ${slot.id} Effect & Duration`}
+              >
+                ▾
+              </button>
+              {isMenuOpen && (
+                <div
+                  className="vmix-dropdown-menu"
+                  style={{
+                    position: 'absolute',
+                    right: '100%',
+                    top: 0,
+                    minWidth: 140,
+                    maxHeight: 260,
+                    overflowY: 'auto',
+                    zIndex: 100
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div
+                    style={{
+                      padding: '3px 8px',
+                      fontSize: 9,
+                      fontWeight: 700,
+                      color: '#94a3b8',
+                      borderBottom: '1px solid #334155'
+                    }}
+                  >
+                    EFFECT:
+                  </div>
+                  {allTransitions.map((k) => (
+                    <button
+                      key={k}
+                      className={slot.kind === k ? 'is-active' : ''}
+                      onClick={() => {
+                        updateSlot(slot.id, { kind: k })
+                      }}
+                    >
+                      {formatTransitionLabel(k)}
+                    </button>
+                  ))}
+                  <div
+                    style={{
+                      padding: '3px 8px',
+                      fontSize: 9,
+                      fontWeight: 700,
+                      color: '#94a3b8',
+                      borderTop: '1px solid #334155',
+                      borderBottom: '1px solid #334155',
+                      marginTop: 2
+                    }}
+                  >
+                    DURATION:
+                  </div>
+                  {durationOptions.map((ms) => (
+                    <button
+                      key={ms}
+                      className={slot.duration === ms ? 'is-active' : ''}
+                      onClick={() => {
+                        updateSlot(slot.id, { duration: ms })
+                        setOpenMenu(null)
+                      }}
+                    >
+                      {ms}ms
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
+
+        <button
+          className={`vmix-trans-btn vmix-trans-btn--ftb ${state.switcher.ftb ? 'is-active' : ''}`}
+          onClick={() => dispatch({ type: 'bus/ftb' })}
+          title={`FTB — Fade to black (${formatChord('f')})`}
+        >
+          FTB
+        </button>
+      </div>
+
+      {/* Horizontal Broadcast T-Bar Crossfader with Duration Readout */}
       <div className="vmix-tbar-wrap" title="T-Bar Manual Crossfader (Drag left-to-right from Preview to Program)">
         <div className="vmix-tbar-header">
           <span className="vmix-tbar-tag vmix-tbar-tag--pvw">PVW</span>
-          <span className="vmix-tbar-percent">{Math.round(tbarValue * 100)}%</span>
+          <span className="vmix-tbar-duration">
+            {state.switcher.transition?.durationMs
+              ? `${(state.switcher.transition.durationMs / 1000).toFixed(1)}s`
+              : `${((slots[0]?.duration ?? 1000) / 1000).toFixed(1)}s`}
+          </span>
           <span className="vmix-tbar-tag vmix-tbar-tag--pgm">PGM</span>
         </div>
         <div
@@ -760,6 +990,29 @@ function VMixTransitionColumn({
           />
         </div>
       </div>
+
+      {/* Dual Bottom Transition Actions: AUTO and TAKE */}
+      <div className="vmix-trans-action-row">
+        <button
+          className="vmix-trans-action-btn vmix-trans-action-btn--auto"
+          onClick={handleAuto}
+          disabled={state.locked || !canSwitch}
+          title={`Auto — Auto transition to Program (${formatChord('space')})`}
+        >
+          AUTO
+        </button>
+        <button
+          className="vmix-trans-action-btn vmix-trans-action-btn--take"
+          onClick={handleCut}
+          disabled={state.locked || !canSwitch}
+          title={`Take — Direct Cut to Program (${formatChord('enter')})`}
+        >
+          TAKE
+        </button>
+      </div>
+
+      {/* Program Master Audio Playing Indicator */}
+      <VMixMasterAudioIndicator state={state} />
 
       {/* Production Clocks (User Guide p. 21-22) */}
       <ProductionClocks onOpenProductionClock={onOpenProductionClock} />

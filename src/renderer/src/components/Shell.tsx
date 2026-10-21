@@ -34,6 +34,7 @@ import { IconPlus } from './icons/UntitledIcons'
 import { VMixNotificationContainer, notify } from './VMixNotificationToast'
 import { VMixCloseWarningModal } from './VMixCloseWarningModal'
 import { VMixStatusBar } from './VMixStatusBar'
+import { OpenMixSidebar, type SidebarNavId } from './OpenMixSidebar'
 import { PanelDivider } from './PanelDivider'
 import { addBibleLoadedListener, loadFullBible } from '@engine/bible'
 
@@ -390,23 +391,63 @@ export function Shell({
         </div>
       )}
 
-      {/* 2. Main Resizable Broadcast Workspace */}
-      <div className="vmix-main-workspace" ref={workspaceRef}>
-        {/* Top: vMix Dual Monitors & Center Transition Column (Ratio-based resizable) */}
-        <div
-          className="vmix-workspace-top"
-          style={{
-            flex: `${topRatio * 100} 1 0%`
+      {/* 2. Main Broadcast Body: Left Sidebar + Resizable Workspace */}
+      <div className="vmix-app-body">
+        <OpenMixSidebar
+          activeTab="studio"
+          onSelectTab={(tab: SidebarNavId) => {
+            if (tab === 'studio') {
+              setActiveCategory('all')
+            }
           }}
-        >
-          <VMixMonitors
-            state={state}
-            dispatch={dispatch}
-            engine={engine}
-            onOpenInputSettings={(id) => setActiveSettingsInputId(id)}
-            onOpenProductionClock={() => setShowProductionClock(true)}
-          />
-        </div>
+          onOpenAddInput={() => setShowAddInput(true)}
+          onOpenAudioMixer={() => setAudioMixerOpen((v) => !v)}
+          onOpenGraphics={() => setShowGtDesigner(true)}
+          onOpenMedia={() => setShowAddInput(true)}
+          onOpenPlaylists={() => setShowPlayList(true)}
+          onOpenSettings={() => handleOpenSettings('output')}
+          onOpenHelp={() => setShowShortcuts(true)}
+        />
+
+        <div className="vmix-main-workspace" ref={workspaceRef}>
+          {/* Top: OpenMix Dual Monitors, Center Transition Column & Stream/Record Dock */}
+          <div
+            className="vmix-workspace-top"
+            style={{
+              flex: `${topRatio * 100} 1 0%`
+            }}
+          >
+            <VMixMonitors
+              state={state}
+              dispatch={dispatch}
+              engine={engine}
+              onOpenInputSettings={(id) => setActiveSettingsInputId(id)}
+              onOpenProductionClock={() => setShowProductionClock(true)}
+              streamControls={streamControls}
+              recordControls={recordControls}
+              onOpenStreamingSettings={() => setShowStreamingSettings(true)}
+              onOpenRecordingSettings={() => setShowRecordingSetup(true)}
+              onToggleExternalOutput={async () => {
+                if (state.fullscreen?.enabled) {
+                  await window.openmix?.fullscreenClose?.()
+                  dispatch({ type: 'fullscreen/set', settings: { enabled: false } })
+                } else {
+                  const res = await window.openmix?.fullscreenOpen?.({
+                    displayId: state.fullscreen?.displayId ?? null,
+                    source: state.fullscreen?.source ?? 'program'
+                  })
+                  if (res?.ok) {
+                    dispatch({
+                      type: 'fullscreen/set',
+                      settings: { enabled: true, displayId: res.displayId, source: state.fullscreen?.source ?? 'program' }
+                    })
+                  }
+                }
+              }}
+              isExternalActive={Boolean(state.fullscreen?.enabled)}
+              onOpenMultiview={() => setShowMultiview(true)}
+            />
+          </div>
 
         {/* Horizontal Divider between Monitors & Inputs Area */}
         <PanelDivider
@@ -599,6 +640,7 @@ export function Shell({
       </div>
     </div>
   </div>
+</div>
 
       {/* 5. Compact Bottom Telemetry Status Bar */}
       <VMixStatusBar state={state} engine={engine} />

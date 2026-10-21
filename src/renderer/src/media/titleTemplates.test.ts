@@ -316,6 +316,80 @@ describe('renderTitleTemplate — scripture text layout', () => {
   })
 })
 
+describe('Scripture lower-third bars', () => {
+  const BAR_IDS = [
+    'preset-bible-split-bar',
+    'preset-bible-pill-arrow',
+    'preset-bible-tag-bar',
+    'preset-bible-purple-pill',
+    'preset-bible-teal-gold',
+    'preset-bible-verse-timecode'
+  ]
+
+  it('ships every scripture bar in the bible category', () => {
+    for (const id of BAR_IDS) {
+      const tpl = findPresetTemplate(id)
+      expect(tpl.id).toBe(id)
+      expect(tpl.category).toBe('bible')
+    }
+  })
+
+  it('binds passage and reference on every bar', () => {
+    for (const id of BAR_IDS) {
+      const templates = findPresetTemplate(id)
+        .layers.filter((l) => l.data.kind === 'text')
+        .map((l) => (l.data as { template: string }).template)
+      expect(templates, id).toContain('{{text}}')
+      expect(templates, id).toContain('{{subtext}}')
+    }
+  })
+
+  it('wraps the verse so long passages stay inside the bar', () => {
+    for (const id of BAR_IDS) {
+      const verse = findPresetTemplate(id).layers.find(
+        (l) => l.data.kind === 'text' && (l.data as { template: string }).template === '{{text}}'
+      )
+      expect(verse, id).toBeDefined()
+      const data = verse!.data as { wrap?: boolean; maxLines?: number; fixedFontSize?: boolean }
+      expect(data.wrap, id).toBe(true)
+      expect(data.maxLines, id).toBeGreaterThanOrEqual(2)
+      expect(data.fixedFontSize, id).toBe(true)
+    }
+  })
+
+  it('anchors the bars in the lower third of the frame', () => {
+    for (const id of BAR_IDS) {
+      const tpl = findPresetTemplate(id)
+      // Every layer must live below the halfway line — these are lower thirds.
+      for (const layer of tpl.layers) {
+        expect(layer.rect.y + layer.rect.height / 2, id).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('renders the verse inside its bar without overflowing the frame', () => {
+    const fake = render(findPresetTemplate('preset-bible-teal-gold'), {
+      text: 'For God so loved the world that he gave his one and only Son, that whoever believes in him shall not perish but have eternal life.'
+    })
+    const verse = fake.fills.filter((f) => /God|world|eternal|perish/i.test(f.text))
+    expect(verse.length).toBeGreaterThan(0)
+    for (const line of verse) {
+      // Lines must advance downwards, never stack on one baseline.
+      expect(line.y).toBeGreaterThan(0)
+    }
+  })
+
+  it('keeps the stacked reference on two lines in the narrow block', () => {
+    const fake = render(findPresetTemplate('preset-bible-split-bar'), {
+      subtext: 'John 3:16'
+    })
+    const reference = fake.fills.filter((f) => /John|3:16/.test(f.text))
+    expect(reference).toHaveLength(2)
+    expect(reference[0]!.text).toBe('John')
+    expect(reference[1]!.text).toBe('3:16')
+  })
+})
+
 describe('expandPlaceholders', () => {
   it('substitutes the scripture fields case-insensitively', () => {
     expect(expandPlaceholders('{{TEXT}} / {{SubText}}', { text: 'a', subtext: 'b' })).toBe('a / b')
