@@ -260,7 +260,14 @@ const api = {
   bibleFetchRemote: (bibleId: string, verseId: string): Promise<any> =>
     ipcRenderer.invoke(IPC.bibleFetchRemote, bibleId, verseId),
   bibleImportFile: (filePath: string): Promise<{ ok: boolean; booksCount?: number; versesCount?: number; error?: string }> =>
-    ipcRenderer.invoke(IPC.bibleImportFile, filePath)
+    ipcRenderer.invoke(IPC.bibleImportFile, filePath),
+
+  onRequestClose: (callback: () => void): (() => void) => {
+    const handler = (): void => callback()
+    ipcRenderer.on(IPC.requestClose, handler)
+    return () => ipcRenderer.removeListener(IPC.requestClose, handler)
+  },
+  confirmClose: (): Promise<void> => ipcRenderer.invoke(IPC.confirmClose)
 }
 
 export type OpenMixApi = typeof api

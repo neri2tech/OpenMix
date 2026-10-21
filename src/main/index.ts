@@ -1803,8 +1803,16 @@ function registerHandlers(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
+
+  ipcMain.handle(IPC.confirmClose, () => {
+    isConfirmedClose = true
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close()
+    }
+  })
 }
 
+let isConfirmedClose = false
 let mainWindow: BrowserWindow | null = null
 let fullscreenWindow: BrowserWindow | null = null
 let fullscreenTargetDisplayId: number | null = null
@@ -1885,6 +1893,14 @@ function createWindow(): void {
     win.show()
     win.focus()
     win.moveTop()
+  })
+
+  win.on('close', (event) => {
+    if (isConfirmedClose) return
+    event.preventDefault()
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC.requestClose)
+    }
   })
 
   win.on('closed', () => {
@@ -1978,6 +1994,13 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+
+  app.on('before-quit', (e) => {
+    if (!isConfirmedClose && mainWindow && !mainWindow.isDestroyed()) {
+      e.preventDefault()
+      mainWindow.webContents.send(IPC.requestClose)
+    }
   })
 })
 

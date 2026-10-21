@@ -107,6 +107,79 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v))
 }
 
+/**
+ * Resolve a layer's `defaultFilePath` / operator-picked asset into something
+ * the `<img>` element can actually load.
+ *
+ * Absolute Windows/POSIX paths are mapped onto `file://`; anything relative
+ * (the bundled presets in `public/bible/…`) resolves against the renderer's
+ * own base URL, so the same template works under the Vite dev server and in
+ * the packaged `file://` build.
+ */
+function resolveAssetSrc(filePath: string): string {
+  if (/^(https?:|file:|data:|blob:)/i.test(filePath)) return filePath
+  if (/^([A-Za-z]:[\\/]|[\\/]{1,2})/.test(filePath)) {
+    return `file://${filePath.replace(/\\/g, '/')}`
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      return new URL(filePath, window.location.href).href
+    } catch {
+      /* fall through to the plain file:// form */
+    }
+  }
+  return `file://${filePath.replace(/\\/g, '/')}`
+}
+
+/**
+ * Greedy word wrap against the layer's usable width.
+ *
+ * Honours explicit `\n` breaks first (scripture text is often pasted with
+ * hard returns), then fills each line with as many words as will fit. When
+ * `maxLines` is set the overflow is dropped and the final kept line gets an
+ * ellipsis so the operator sees that the passage continues.
+ */
+function wrapLines(
+  ctx: CanvasRenderingContext2D,
+  content: string,
+  maxWidth: number,
+  maxLines?: number
+): string[] {
+  const out: string[] = []
+  for (const para of content.split('\n')) {
+    const words = para.split(/\s+/).filter((w) => w.length > 0)
+    if (words.length === 0) {
+      out.push('')
+      continue
+    }
+    let line = ''
+    for (const word of words) {
+      const candidate = line.length > 0 ? `${line} ${word}` : word
+      if (line.length > 0 && ctx.measureText(candidate).width > maxWidth) {
+        out.push(line)
+        line = word
+      } else {
+        line = candidate
+      }
+    }
+    out.push(line)
+  }
+
+  if (maxLines !== undefined && out.length > maxLines) {
+    const kept = out.slice(0, Math.max(1, maxLines))
+    const last = kept[kept.length - 1]
+    if (last !== undefined) {
+      let trimmed = last
+      while (trimmed.length > 1 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+        trimmed = trimmed.slice(0, -1).trimEnd()
+      }
+      kept[kept.length - 1] = `${trimmed}…`
+    }
+    return kept
+  }
+  return out
+}
+
 /** Round-rect helper (matches producers.ts so the rendering is identical). */
 function roundRectPath(
   ctx: CanvasRenderingContext2D,
@@ -146,9 +219,7 @@ function loadImage(filePath: string): HTMLImageElement | null {
   // Electron's renderer can reference local files via the file:// protocol.
   // When the path is absolute we prefix with file:// so the <img> can load it.
   try {
-    img.src = filePath.startsWith('http') || filePath.startsWith('file')
-      ? filePath
-      : `file://${filePath.replace(/\\/g, '/')}`
+    img.src = resolveAssetSrc(filePath)
   } catch {
     imageCache.set(filePath, null)
     return null
@@ -317,9 +388,12 @@ function drawText(
   if (data.kind !== 'text') return
   const content = expandPlaceholders(data.template, bindings)
   const colour = resolveColor(data.color, data.colorField, bindings)
-  const fontSize = (bindings.fontSize ?? data.fontSize) * scaleY
+  // Layers that opt into `fixedFontSize` keep their designed point size so a
+  // template can hold a real type hierarchy (a 72 px verse under a 44 px
+  // reference). Everything else honours the operator's global headline size.
+  const fontSize = (data.fixedFontSize ? data.fontSize : (bindings.fontSize ?? data.fontSize)) * scaleY
   const paddingX = data.paddingX * scaleX
-  void data.paddingY // reserved for multi-line layout
+  const paddingY = data.paddingY * scaleY
   const style = data.italic ? 'italic ' : ''
   ctx.font = `${style}${data.fontWeight} ${fontSize}px ${data.fontFamily}`
   ctx.textBaseline = 'middle'
@@ -331,7 +405,24 @@ function drawText(
       : data.align === 'right'
         ? lx + lw - paddingX
         : lx + lw / 2
-  const y = ly + lh / 2
+
+  // Word wrap to the usable width, then stack the lines according to the
+  // layer's vertical alignment. Single-line layers keep the exact legacy
+  // centre-baseline behaviour.
+  const maxTextWidth = Math.max(1, lw - paddingX * 2)
+  const lineHeight = fontSize * (data.lineHeight ?? 1.25)
+  const lines = data.wrap ? wrapLines(ctx, content, maxTextWidth, data.maxLines) : [content]
+  const areaTop = ly + paddingY
+  const areaBottom = ly + lh - paddingY
+  const valign = data.valign ?? 'middle'
+  const firstLineY =
+    valign === 'top'
+      ? areaTop + lineHeight / 2
+      : valign === 'bottom'
+        ? areaBottom - lineHeight / 2 - (lines.length - 1) * lineHeight
+        : areaTop + (areaBottom - areaTop) / 2 - ((lines.length - 1) * lineHeight) / 2
+  const baselines = lines.map((text, i) => ({ text, bx: x, by: firstLineY + i * lineHeight }))
+  const y = firstLineY
 
   if (data.shadow) {
     ctx.shadowColor = data.shadow.color
@@ -357,7 +448,7 @@ function drawText(
     ctx.strokeStyle = data.stroke.color
     ctx.lineWidth = data.stroke.width * scaleX
     ctx.lineJoin = 'round'
-    ctx.strokeText(content, x, y)
+    for (const line of baselines) ctx.strokeText(line.text, line.bx, line.by)
   }
 
   // Ticker scroll: shift the entire text horizontally by the cached offset.
@@ -397,7 +488,7 @@ function drawText(
     const chars = Math.max(0, Math.floor(content.length * clamp01(progress)))
     ctx.fillText(content.slice(0, chars), x, y)
   } else {
-    ctx.fillText(content, x, y)
+    for (const line of baselines) ctx.fillText(line.text, line.bx, line.by)
   }
 
   ctx.shadowColor = 'transparent'

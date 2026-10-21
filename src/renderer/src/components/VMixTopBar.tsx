@@ -22,6 +22,7 @@ import {
 } from './icons/UntitledIcons'
 import { hasClosedInput, popClosedInput, subscribeUndo } from '../state/inputHistory'
 import { VMixSaveAsModal } from './VMixSaveAsModal'
+import { notify } from './VMixNotificationToast'
 
 export function VMixTopBar({
   state,
@@ -42,7 +43,7 @@ export function VMixTopBar({
   onOpenCallManager?: () => void
   onOpenMultiview?: () => void
 }): React.JSX.Element {
-  const { currentPreset, adoptProject, setCurrentPreset, clearCurrentPreset } = useStore()
+  const { currentPreset, adoptProject, setCurrentPreset, clearCurrentPreset, markClean } = useStore()
   const [presetMenuOpen, setPresetMenuOpen] = useState(false)
   const [canUndo, setCanUndo] = useState(hasClosedInput())
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -172,6 +173,12 @@ export function VMixTopBar({
     if (!ok) return
     dispatch({ type: 'project/replace', project: createProject() })
     clearCurrentPreset()
+    markClean()
+    notify({
+      type: 'info',
+      title: 'New Session',
+      message: 'Created a new blank production session.'
+    })
   }
 
   /**
@@ -194,10 +201,22 @@ export function VMixTopBar({
       overwrite: true
     })
     if (res.ok) {
-      setSaveFlash(`Saved “${res.name ?? currentPreset.name}”`)
+      markClean()
+      const title = res.name ?? currentPreset.name
+      setSaveFlash(`Saved “${title}”`)
       window.setTimeout(() => setSaveFlash(null), 2000)
+      notify({
+        type: 'success',
+        title: 'Session Saved',
+        message: `Successfully saved "${title}".`
+      })
     } else {
       setLoadError(res.error ?? 'Failed to save preset.')
+      notify({
+        type: 'error',
+        title: 'Save Failed',
+        message: res.error ?? 'Failed to save preset.'
+      })
     }
   }
 
@@ -217,8 +236,18 @@ export function VMixTopBar({
     const res = await window.openmix.loadPreset()
     if (res.ok && res.project) {
       adoptProject(res.project, { path: res.path ?? null, name: res.name ?? 'Session' })
+      notify({
+        type: 'info',
+        title: 'Session Restored',
+        message: `Restored last session "${res.name ?? 'Session'}".`
+      })
     } else {
       setLoadError(res.error ?? 'No previous session found.')
+      notify({
+        type: 'warning',
+        title: 'No Previous Session',
+        message: res.error ?? 'No previous session found on disk.'
+      })
     }
   }
 
@@ -233,8 +262,18 @@ export function VMixTopBar({
     const res = await window.openmix.loadPreset(path)
     if (res.ok && res.project) {
       adoptProject(res.project, { path: res.path ?? path, name: res.name ?? 'Session' })
+      notify({
+        type: 'success',
+        title: 'Session Loaded',
+        message: `Loaded session "${res.name ?? 'Session'}".`
+      })
     } else {
       setLoadError(res.error ?? 'Failed to load preset.')
+      notify({
+        type: 'error',
+        title: 'Load Failed',
+        message: res.error ?? 'Failed to load preset.'
+      })
     }
   }
 
@@ -251,8 +290,18 @@ export function VMixTopBar({
     const res = await window.openmix.loadPreset(file)
     if (res.ok && res.project) {
       adoptProject(res.project, { path: res.path ?? file, name: res.name ?? 'Session' })
+      notify({
+        type: 'success',
+        title: 'Session Loaded',
+        message: `Loaded session "${res.name ?? 'Session'}".`
+      })
     } else {
       setLoadError(res.error ?? 'Failed to load preset.')
+      notify({
+        type: 'error',
+        title: 'Load Failed',
+        message: res.error ?? 'Failed to load preset.'
+      })
     }
   }
 
@@ -263,8 +312,14 @@ export function VMixTopBar({
    */
   const handleSavedFromModal = (info: { name: string; path: string }): void => {
     setCurrentPreset({ path: info.path, name: info.name })
+    markClean()
     setSaveFlash(`Saved “${info.name}”`)
     window.setTimeout(() => setSaveFlash(null), 2000)
+    notify({
+      type: 'success',
+      title: 'Session Saved',
+      message: `Saved session as "${info.name}".`
+    })
     // Close after a short delay so the success message is briefly visible.
     window.setTimeout(() => setSaveAsOpen(null), 350)
   }

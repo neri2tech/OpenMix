@@ -35,6 +35,10 @@ interface StoreValue {
   ready: boolean
   /** Current preset/session identity; null path = Untitled, needs Save As. */
   currentPreset: CurrentPreset
+  /** Whether the current session has unsaved modifications. */
+  isProjectDirty: boolean
+  /** Explicitly mark the current state as clean / saved. */
+  markClean: () => void
   /**
    * Replace the in-memory project AND the current preset identity. Used by
    * Open / Last / Save-As success so the title bar reflects the right name.
@@ -54,6 +58,27 @@ const StoreContext = createContext<StoreValue | null>(null)
 
 const UNTITLED: CurrentPreset = { path: null, name: 'Untitled Session' }
 
+function getProjectFingerprint(p: ProjectState): string {
+  return JSON.stringify({
+    name: p.name,
+    inputs: p.inputs.map((i) => ({
+      id: i.id,
+      name: i.name,
+      kind: i.kind,
+      source: i.source,
+      loop: i.loop,
+      paused: i.paused
+    })),
+    scenes: p.scenes,
+    overlays: p.overlays,
+    audio: p.audio?.channels?.map((c) => ({
+      inputId: c.inputId,
+      gain: c.gain,
+      muted: c.muted
+    }))
+  })
+}
+
 /**
  * Owns the project document and persists it.
  *
@@ -67,6 +92,7 @@ export function StoreProvider({ children }: { children: ReactNode }): React.JSX.
   const [ready, setReady] = useState(false)
   const [currentPreset, setCurrentPresetState] = useState<CurrentPreset>(UNTITLED)
   const loadedRef = useRef(false)
+  const cleanFingerprintRef = useRef<string | null>(null)
   /**
    * Set when a stored project existed but could not be read. Autosave is then
    * suppressed for the session: starting from a fresh document is right, but
@@ -89,6 +115,7 @@ export function StoreProvider({ children }: { children: ReactNode }): React.JSX.
         const res = await window.openmix.loadPreset(last.path).catch(() => null)
         if (cancelled) return
         if (res?.ok && res.project) {
+          cleanFingerprintRef.current = getProjectFingerprint(res.project)
           dispatch({ type: 'project/replace', project: res.project })
           setCurrentPresetState({
             path: res.path ?? last.path,
@@ -105,10 +132,13 @@ export function StoreProvider({ children }: { children: ReactNode }): React.JSX.
         const result = await window.openmix.loadProject()
         if (cancelled) return
         if (result.project) {
+          cleanFingerprintRef.current = getProjectFingerprint(result.project)
           dispatch({ type: 'project/replace', project: result.project })
           // If the legacy file had a name, treat the legacy autosave as
           // Untitled: the operator cannot Save back into the old file from
           // the new preset workflow. They can Open it explicitly.
+        } else {
+          cleanFingerprintRef.current = getProjectFingerprint(createProject())
         }
         if (result.project === null && result.repairs.length > 0) {
           // The file is there but produced no project: report it and stop
@@ -124,6 +154,7 @@ export function StoreProvider({ children }: { children: ReactNode }): React.JSX.
       } catch (error) {
         // A missing project simply starts fresh; a failed load must not.
         protectStoredRef.current = true
+        cleanFingerprintRef.current = getProjectFingerprint(createProject())
         setRepairs([
           `The stored project could not be loaded (${error instanceof Error ? error.message : String(error)}). Autosave is off for this session so the file cannot be overwritten.`
         ])
@@ -172,17 +203,32 @@ export function StoreProvider({ children }: { children: ReactNode }): React.JSX.
   }, [])
 
   const adoptProject = useCallback((project: ProjectState, preset: CurrentPreset): void => {
+    cleanFingerprintRef.current = getProjectFingerprint(project)
     dispatch({ type: 'project/replace', project })
     setCurrentPresetState(preset)
   }, [])
 
   const setCurrentPreset = useCallback((preset: CurrentPreset): void => {
+    cleanFingerprintRef.current = getProjectFingerprint(stateRef.current)
     setCurrentPresetState(preset)
   }, [])
 
   const clearCurrentPreset = useCallback((): void => {
+    cleanFingerprintRef.current = getProjectFingerprint(createProject())
     setCurrentPresetState(UNTITLED)
   }, [])
+
+  const markClean = useCallback((): void => {
+    cleanFingerprintRef.current = getProjectFingerprint(stateRef.current)
+  }, [])
+
+  const isProjectDirty = useMemo(() => {
+    if (!ready) return false
+    if (cleanFingerprintRef.current === null) {
+      return state.inputs.length > 0
+    }
+    return getProjectFingerprint(state) !== cleanFingerprintRef.current
+  }, [state, ready])
 
   const value = useMemo<StoreValue>(
     () => ({
@@ -191,12 +237,14 @@ export function StoreProvider({ children }: { children: ReactNode }): React.JSX.
       repairs,
       ready,
       currentPreset,
+      isProjectDirty,
+      markClean,
       adoptProject,
       setCurrentPreset,
       clearCurrentPreset,
       dismissRepairs: () => setRepairs([])
     }),
-    [state, repairs, ready, currentPreset, adoptProject, setCurrentPreset, clearCurrentPreset]
+    [state, repairs, ready, currentPreset, isProjectDirty, markClean, adoptProject, setCurrentPreset, clearCurrentPreset]
   )
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>

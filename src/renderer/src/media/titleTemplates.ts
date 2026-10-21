@@ -39,6 +39,11 @@ const TEXT = (
     fontFamily: string
     paddingX: number
     paddingY: number
+    wrap: boolean
+    lineHeight: number
+    valign: 'top' | 'middle' | 'bottom'
+    maxLines: number
+    fixedFontSize: boolean
     shadow: { color: string; blur: number; offsetX: number; offsetY: number }
     stroke: { color: string; width: number }
     ticker: boolean
@@ -46,7 +51,7 @@ const TEXT = (
   }> = {}
 ): TitleTemplateLayer => ({
   id: createId('ly'),
-  name: overrides.fontFamily?.startsWith('serif') ? 'Text' : 'Text',
+  name: 'Text',
   kind: 'text',
   rect,
   rotation: 0,
@@ -66,6 +71,11 @@ const TEXT = (
     letterSpacing: overrides.letterSpacing ?? 0,
     paddingX: overrides.paddingX ?? 16,
     paddingY: overrides.paddingY ?? 6,
+    wrap: overrides.wrap ?? false,
+    lineHeight: overrides.lineHeight,
+    valign: overrides.valign,
+    maxLines: overrides.maxLines,
+    fixedFontSize: overrides.fixedFontSize,
     shadow: overrides.shadow,
     stroke: overrides.stroke,
     ticker: overrides.ticker,
@@ -110,6 +120,7 @@ const IMG = (
     placeholderColor: string
     placeholderText: string
     filePathField: TitleFieldKey
+    defaultFilePath: string
     preserveAspectRatio: boolean
     opacity: number
   }> = {}
@@ -125,6 +136,7 @@ const IMG = (
     kind: 'image',
     source: overrides.source ?? 'placeholder',
     filePathField: overrides.filePathField,
+    defaultFilePath: overrides.defaultFilePath,
     placeholderColor: overrides.placeholderColor ?? '#1f2937',
     placeholderText: overrides.placeholderText,
     preserveAspectRatio: overrides.preserveAspectRatio ?? true

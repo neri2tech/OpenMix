@@ -31,7 +31,8 @@ import { useShortcuts } from './useShortcuts'
 import { useSceneTriggers } from '../state/useSceneTriggers'
 import { getInputSwitchHistory } from '../state/inputHistory'
 import { IconPlus } from './icons/UntitledIcons'
-import { VMixNotificationContainer } from './VMixNotificationToast'
+import { VMixNotificationContainer, notify } from './VMixNotificationToast'
+import { VMixCloseWarningModal } from './VMixCloseWarningModal'
 import { PanelDivider } from './PanelDivider'
 import { addBibleLoadedListener, loadFullBible } from '@engine/bible'
 
@@ -69,7 +70,7 @@ export function Shell({
   engine: Engine
   dispatch: React.Dispatch<import('../state/reducer').Action>
 }): React.JSX.Element {
-  const { repairs, dismissRepairs } = useStore()
+  const { repairs, dismissRepairs, currentPreset, isProjectDirty, markClean } = useStore()
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState('output')
@@ -94,6 +95,7 @@ export function Shell({
   const [activeSlideShowInputId, setActiveSlideShowInputId] = useState<string | null>(null)
   const [showAudioBusManager, setShowAudioBusManager] = useState(false)
   const [showMultiview, setShowMultiview] = useState(false)
+  const [showCloseWarning, setShowCloseWarning] = useState(false)
 
   // Preload complete public-domain Bible translations and refresh inputs reactively
   useEffect(() => {
@@ -146,6 +148,61 @@ export function Shell({
     stop: () => Promise<void>
     isRecording: boolean
   } | null>(null)
+
+  // Listen for window close requests from Electron (Alt+F4, X button, Cmd+Q, or quit)
+  useEffect(() => {
+    if (!window.openmix?.onRequestClose) return
+    const unsub = window.openmix.onRequestClose(() => {
+      const isRecording = Boolean(recordControls?.isRecording)
+      const isStreaming = Boolean(streamControls?.isStreaming)
+      if (!isProjectDirty && !isRecording && !isStreaming) {
+        void window.openmix?.confirmClose?.()
+        return
+      }
+      setShowCloseWarning(true)
+    })
+    return () => {
+      if (typeof unsub === 'function') unsub()
+    }
+  }, [isProjectDirty, recordControls?.isRecording, streamControls?.isStreaming])
+
+  const handleSaveAndClose = async (): Promise<void> => {
+    try {
+      const saveName = (currentPreset.name || state.name || 'Session').trim()
+      const res = await window.openmix.savePreset({
+        displayName: saveName,
+        project: state,
+        overwrite: true
+      })
+      if (res.ok) {
+        markClean()
+        notify({
+          type: 'success',
+          title: 'Session Saved',
+          message: `Saved "${res.name ?? saveName}" before closing.`
+        })
+        setShowCloseWarning(false)
+        await window.openmix.confirmClose?.()
+      } else {
+        notify({
+          type: 'error',
+          title: 'Save Failed',
+          message: res.error ?? 'Could not save session before closing.'
+        })
+      }
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Save Failed',
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+
+  const handleCloseWithoutSaving = (): void => {
+    setShowCloseWarning(false)
+    void window.openmix?.confirmClose?.()
+  }
 
   useShortcuts(state, dispatch, {
     toggleShortcuts: () => setShowShortcuts((v) => !v)
@@ -363,13 +420,29 @@ export function Shell({
           }}
         />
 
-        {/* Bottom Section: Category Bar + Inputs Grid + Docked Audio Mixer */}
+        {/* Bottom Section: Bottom Bar (relocated below preview monitors) + Category Bar (tabs) + Inputs Grid + Docked Audio Mixer */}
         <div
           className="vmix-workspace-bottom-section"
           style={{
             flex: `${(1 - topRatio) * 100} 1 0%`
           }}
         >
+          {/* Action & Status Bar positioned below preview windows, just above the tabs */}
+          <VMixBottomBar
+            state={state}
+            engine={engine}
+            onOpenAddInput={() => setShowAddInput(true)}
+            onOpenSettings={handleOpenSettings}
+            onOpenOverlaySettings={() => handleOpenSettings('overlays')}
+            onOpenRecordingSetup={() => setShowRecordingSetup(true)}
+            onOpenStreamingSettings={() => setShowStreamingSettings(true)}
+            onOpenMultiCorderSetup={() => setShowMultiCorder(true)}
+            onOpenPlayList={() => setShowPlayList(true)}
+            onOpenAudioBusManager={() => setShowAudioBusManager(true)}
+            onRegisterStreamControls={setStreamControls}
+            onRegisterRecordControls={setRecordControls}
+          />
+
           {/* 3. vMix Category Bar */}
           <VMixCategoryBar
         activeCategory={activeCategory}
@@ -525,22 +598,6 @@ export function Shell({
       </div>
     </div>
   </div>
-
-      {/* 5. Bottom Action & Status Bar */}
-      <VMixBottomBar
-        state={state}
-        engine={engine}
-        onOpenAddInput={() => setShowAddInput(true)}
-        onOpenSettings={handleOpenSettings}
-        onOpenOverlaySettings={() => handleOpenSettings('overlays')}
-        onOpenRecordingSetup={() => setShowRecordingSetup(true)}
-        onOpenStreamingSettings={() => setShowStreamingSettings(true)}
-        onOpenMultiCorderSetup={() => setShowMultiCorder(true)}
-        onOpenPlayList={() => setShowPlayList(true)}
-        onOpenAudioBusManager={() => setShowAudioBusManager(true)}
-        onRegisterStreamControls={setStreamControls}
-        onRegisterRecordControls={setRecordControls}
-      />
 
       {/* Dialog Modals */}
       {showRecordingSetup && (
@@ -725,6 +782,21 @@ export function Shell({
       )}
 
       {showShortcuts && <ShortcutReference onClose={() => setShowShortcuts(false)} />}
+
+      {/* Unsaved Changes Close Warning Modal */}
+      {showCloseWarning && (
+        <VMixCloseWarningModal
+          isOpen={showCloseWarning}
+          sessionName={currentPreset.name || state.name || 'Untitled Session'}
+          hasPresetPath={Boolean(currentPreset.path)}
+          activeInputsCount={state.inputs.length}
+          isRecording={recordControls?.isRecording}
+          isStreaming={streamControls?.isStreaming}
+          onSaveAndClose={handleSaveAndClose}
+          onCloseWithoutSaving={handleCloseWithoutSaving}
+          onCancel={() => setShowCloseWarning(false)}
+        />
+      )}
 
       {/* Floating Notification Toasts */}
       <VMixNotificationContainer />

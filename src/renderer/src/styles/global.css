@@ -3455,6 +3455,7 @@ select:focus {
   height: 38px;
   background: linear-gradient(180deg, #252d3a 0%, #181d26 100%);
   border-top: 1px solid #364253;
+  border-bottom: 1px solid #101827;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5331,26 +5332,28 @@ select:focus {
 /* ----------------------------------------- Clean UI Toast Notifications */
 .vmix-toast-container {
   position: fixed;
-  bottom: 48px;
+  top: 16px;
   right: 16px;
   display: flex;
-  flex-direction: column-reverse;
+  flex-direction: column;
   gap: 8px;
-  z-index: 99999;
+  z-index: 2147483647 !important;
   pointer-events: none;
-  max-width: 420px;
+  max-width: 440px;
 }
 
 .vmix-toast {
   pointer-events: auto;
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 14px;
-  background: #18202c;
+  padding: 11px 14px 13px;
+  background: #141c28;
   border: 1px solid #334155;
   border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.5);
   color: #f8fafc;
   font-family: inherit;
   animation: vmix-toast-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
@@ -5360,7 +5363,7 @@ select:focus {
 @keyframes vmix-toast-slide-in {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.96);
+    transform: translateY(-12px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -5460,6 +5463,36 @@ select:focus {
 }
 .vmix-toast__close:hover {
   color: #f1f5f9;
+}
+
+.vmix-toast__progress-track {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.vmix-toast__progress-fill {
+  height: 100%;
+  transition: width 0.05s linear;
+}
+
+.vmix-toast--success .vmix-toast__progress-fill {
+  background: #22c55e;
+}
+
+.vmix-toast--error .vmix-toast__progress-fill {
+  background: #ef4444;
+}
+
+.vmix-toast--warning .vmix-toast__progress-fill {
+  background: #f59e0b;
+}
+
+.vmix-toast--info .vmix-toast__progress-fill {
+  background: #38bdf8;
 }
 
 /* ==========================================================================

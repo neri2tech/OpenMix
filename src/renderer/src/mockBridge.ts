@@ -195,7 +195,12 @@ export function ensureMockBridge(): void {
       streamUrl: `ndi://${ip ?? '127.0.0.1'}:${port ?? 5961}/${encodeURIComponent(sourceName)}`
     }),
 
-    stopNdiStream: async (): Promise<{ ok: boolean }> => ({ ok: true })
+    stopNdiStream: async (): Promise<{ ok: boolean }> => ({ ok: true }),
+
+    onRequestClose: (_callback: () => void): (() => void) => () => undefined,
+    confirmClose: async (): Promise<void> => {
+      console.log('[MockBridge] confirmClose invoked')
+    }
   }
 
   window.openmix = mockApi as unknown as Window['openmix']

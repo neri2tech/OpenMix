@@ -374,7 +374,9 @@ export const IPC = {
   bibleSetApiKey: 'bible:setApiKey',
   bibleListRemote: 'bible:listRemote',
   bibleFetchRemote: 'bible:fetchRemote',
-  bibleImportFile: 'bible:importFile'
+  bibleImportFile: 'bible:importFile',
+  requestClose: 'openmix:request-close',
+  confirmClose: 'app:confirm-close'
 } as const
 
 export interface OutputEndedEvent {

@@ -201,6 +201,25 @@ export interface TitleTextLayer {
   letterSpacing: number
   paddingX: number
   paddingY: number
+  /**
+   * When true the text is word-wrapped to the layer width instead of being
+   * drawn as a single line. Required for anything long-form — scripture
+   * passages, paragraphs, tickers with hard breaks.
+   */
+  wrap?: boolean
+  /** Line spacing as a multiple of the font size (default 1.25). */
+  lineHeight?: number
+  /** Vertical placement of the (possibly wrapped) text block. Default 'middle'. */
+  valign?: 'top' | 'middle' | 'bottom'
+  /** Drop the last lines that would overflow the layer height (with `wrap`). */
+  maxLines?: number
+  /**
+   * Opt this layer out of the global `fontSize` binding and use its own
+   * designed size instead. Templates with a type hierarchy (a 72 px verse
+   * under a 44 px reference) must set this, otherwise the operator's single
+   * headline size would flatten every layer to the same point size.
+   */
+  fixedFontSize?: boolean
   /** Soft shadow for legibility. */
   shadow?: { color: string; blur: number; offsetX: number; offsetY: number }
   /** Stroke (outline) for legibility on busy backgrounds. */
