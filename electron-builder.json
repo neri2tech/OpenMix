@@ -4,6 +4,8 @@
   "directories": {
     "output": "release"
   },
+  "npmRebuild": false,
+  "nodeGypRebuild": false,
   "files": [
     "package.json",
     "tools/entry.cjs",
