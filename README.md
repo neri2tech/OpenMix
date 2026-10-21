@@ -12,13 +12,14 @@ Installers and packages for each platform are published with every release:
 
 | Platform | Format | Description | File Name |
 | :--- | :--- | :--- | :--- |
-| **Windows** | NSIS Installer (.exe) | Full Windows installer with desktop & start menu shortcuts | `OpenMix Setup 0.1.0.exe` |
-| **Windows** | Portable (.zip) | Standalone portable archive (no installation required) | `OpenMix-0.1.0-win.zip` |
-| **macOS** | DMG Installer | Universal binary for Apple Silicon (M1/M2/M3) and Intel Macs | `OpenMix-0.1.0.dmg` |
-| **macOS** | ZIP Archive | Standalone app bundle (.zip) | `OpenMix-0.1.0-mac.zip` |
-| **Linux** | AppImage | Standalone universal Linux binary (executable directly) | `OpenMix-0.1.0.AppImage` |
-| **Linux** | DEB (.deb) | Debian / Ubuntu package | `openmix_0.1.0_amd64.deb` |
-| **Linux** | RPM (.rpm) | Fedora / RHEL / openSUSE package | `openmix-0.1.0.x86_64.rpm` |
+| **Windows** | Portable (.zip) | Standalone portable archive (extract and run `OpenMix.exe`) | [`OpenMix-0.1.0-win.zip`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/OpenMix-0.1.0-win.zip) |
+| **Windows** | NSIS Installer (.exe) | Full Windows installer with desktop & start menu shortcuts | [`OpenMix Setup 0.1.0.exe`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/OpenMix%20Setup%200.1.0.exe) |
+| **macOS** | DMG Installer | Universal binary for Apple Silicon (M1/M2/M3/M4) and Intel Macs | [`OpenMix-0.1.0.dmg`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/OpenMix-0.1.0.dmg) |
+| **macOS** | ZIP Archive | Standalone app bundle (.zip) | [`OpenMix-0.1.0-mac.zip`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/OpenMix-0.1.0-mac.zip) |
+| **Linux** | AppImage | Standalone universal Linux binary (executable directly) | [`OpenMix-0.1.0.AppImage`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/OpenMix-0.1.0.AppImage) |
+| **Linux** | DEB (.deb) | Debian / Ubuntu / Mint package | [`openmix_0.1.0_amd64.deb`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/openmix_0.1.0_amd64.deb) |
+| **Linux** | RPM (.rpm) | Fedora / RHEL / openSUSE package | [`openmix-0.1.0.x86_64.rpm`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/openmix-0.1.0.x86_64.rpm) |
+| **Checksums** | SHA-256 | Cryptographic integrity verification file | [`SHA256SUMS.txt`](https://github.com/neri2tech/OpenMix/releases/download/v0.1.0/SHA256SUMS.txt) |
 
 ### Verify Your Download
 Every release includes a `SHA256SUMS.txt` file containing the cryptographic checksums of all release packages. Verify your download with:
