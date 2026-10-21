@@ -18,11 +18,14 @@ import {
   IconCheck,
   IconLock,
   IconUnlock,
-  IconGrid
+  IconGrid,
+  IconSun,
+  IconMoon
 } from './icons/UntitledIcons'
 import { hasClosedInput, popClosedInput, subscribeUndo } from '../state/inputHistory'
 import { VMixSaveAsModal } from './VMixSaveAsModal'
 import { notify } from './VMixNotificationToast'
+import { useTheme } from '../theme/themeManager'
 
 export function VMixTopBar({
   state,
@@ -44,6 +47,7 @@ export function VMixTopBar({
   onOpenMultiview?: () => void
 }): React.JSX.Element {
   const { currentPreset, adoptProject, setCurrentPreset, clearCurrentPreset, markClean } = useStore()
+  const { mode: themeMode, toggleMode: toggleThemeMode } = useTheme()
   const [presetMenuOpen, setPresetMenuOpen] = useState(false)
   const [canUndo, setCanUndo] = useState(hasClosedInput())
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -787,6 +791,24 @@ export function VMixTopBar({
             title="Web Controller & Remote Mobile Control"
           >
             <IconRadio size={11} style={{ marginRight: 4 }} /> Web :8088
+          </button>
+
+          {/* One-icon Light / Dark Theme Toggle */}
+          <button
+            type="button"
+            className="vmix-top-btn vmix-top-btn--theme-toggle"
+            onClick={toggleThemeMode}
+            title={themeMode === 'dark' ? 'Switch to Light Theme (One-Click)' : 'Switch to Dark Theme (One-Click)'}
+            aria-label="Toggle Light / Dark Mode"
+            style={{
+              padding: '0 8px',
+              color: themeMode === 'dark' ? '#fbbf24' : '#6366f1',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            {themeMode === 'dark' ? <IconSun size={13} /> : <IconMoon size={13} />}
           </button>
 
           <button

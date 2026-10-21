@@ -21,14 +21,20 @@ import {
   IconSliders,
   IconVideo,
   IconType,
-  IconPlay
+  IconPlay,
+  IconPalette,
+  IconSun,
+  IconMoon,
+  IconCheck
 } from './icons/UntitledIcons'
 import { DraggableModalWindow } from './DraggableModalWindow'
 import { PanelDivider } from './PanelDivider'
 import { notify } from './VMixNotificationToast'
+import { useTheme, THEME_COLOR_SCHEMES } from '../theme/themeManager'
 
 export type SettingsModalTab =
   | 'display'
+  | 'theme'
   | 'outputs'
   | 'options'
   | 'performance'
@@ -42,6 +48,7 @@ export type SettingsModalTab =
   | 'about'
 
 const resolveTab = (t?: string): SettingsModalTab => {
+  if (t === 'theme' || t === 'appearance' || t === 'colors' || t === 'color') return 'theme'
   if (t === 'outputs' || t === 'output' || t === 'ndi' || t === 'srt') return 'outputs'
   if (t === 'display') return 'display'
   if (t === 'options' || t === 'general') return 'options'
@@ -206,10 +213,15 @@ export function VMixSettingsModal({
     `[${new Date().toLocaleTimeString()}] OpenMix Scripting Engine v1.0 initialised. Ready for triggers.`
   ])
 
-  // Display state
-  const [themeMode, setThemeMode] = useState<string>(() => {
-    return localStorage.getItem('openmix_theme') || 'dark'
-  })
+  // Theme & Appearance State
+  const theme = useTheme()
+  const [customPrimaryInput, setCustomPrimaryInput] = useState(theme.config.customPrimary)
+  const [customAccentInput, setCustomAccentInput] = useState(theme.config.customAccent)
+
+  useEffect(() => {
+    setCustomPrimaryInput(theme.config.customPrimary)
+    setCustomAccentInput(theme.config.customAccent)
+  }, [theme.config.customPrimary, theme.config.customAccent])
 
   useEffect(() => {
     void window.openmix?.fullscreenListDisplays?.().then((list) => {
@@ -341,6 +353,12 @@ export function VMixSettingsModal({
             onClick={() => setTab('display')}
           >
             <IconMonitor size={14} style={{ marginRight: 6 }} /> Display
+          </button>
+          <button
+            className={`vmix-settings-tab ${tab === 'theme' ? 'is-active' : ''}`}
+            onClick={() => setTab('theme')}
+          >
+            <IconPalette size={14} style={{ marginRight: 6 }} /> Theme & Colors
           </button>
           <button
             className={`vmix-settings-tab ${tab === 'outputs' ? 'is-active' : ''}`}
@@ -485,20 +503,15 @@ export function VMixSettingsModal({
                   <h3 className="vmix-section-heading">User Interface & Video Monitors</h3>
                   
                   <div className="vmix-form-group">
-                    <label>Interface Theme</label>
+                    <label>Interface Theme Mode</label>
                     <select
-                      value={themeMode}
+                      value={theme.mode}
                       onChange={(e) => {
-                        const val = e.target.value
-                        setThemeMode(val)
-                        try {
-                          localStorage.setItem('openmix_theme', val)
-                        } catch {}
+                        theme.setMode(e.target.value as 'dark' | 'light')
                       }}
                     >
-                      <option value="dark">Dark Titanium (vMix Iconic)</option>
-                      <option value="navy">Navy Midnight Broadcast</option>
-                      <option value="slate">Slate Modern Studio</option>
+                      <option value="dark">Dark Theme (Studio Broadcast)</option>
+                      <option value="light">Light Theme (Clean Daylight)</option>
                     </select>
                   </div>
 
@@ -523,6 +536,344 @@ export function VMixSettingsModal({
                     <label htmlFor="chk-status" style={{ margin: 0, cursor: 'pointer' }}>
                       Show Bottom Status Bar with Master Audio VU & Broadcast Clock
                     </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'theme' && (
+              <div>
+                <h3 className="vmix-section-heading">Theme, Appearance & UI Colors</h3>
+
+                {/* 1. Interface Theme Mode: Dark vs Light */}
+                <div className="vmix-control-card" style={{ marginBottom: 16 }}>
+                  <div className="vmix-control-card__header">
+                    <strong>Interface Appearance Mode</strong>
+                  </div>
+                  <div className="vmix-control-card__body">
+                    <p style={{ fontSize: 12, color: 'var(--om-text-secondary, #94a3b8)', marginBottom: 12 }}>
+                      Choose between the classic titanium dark broadcast layout and the clean high-contrast light theme.
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                      {/* Dark Mode Card */}
+                      <button
+                        type="button"
+                        onClick={() => theme.setMode('dark')}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 12,
+                          padding: '14px 16px',
+                          background: theme.mode === 'dark' ? '#0f172a' : '#1e293b',
+                          border: `2px solid ${theme.mode === 'dark' ? 'var(--om-primary, #06b6f0)' : '#334155'}`,
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          color: '#f8fafc',
+                          textAlign: 'left'
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: '50%',
+                            background: '#0a0f1a',
+                            border: '1px solid #334155',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: '#fbbf24',
+                            flexShrink: 0
+                          }}
+                        >
+                          <IconMoon size={20} />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ fontSize: 13, fontWeight: 700 }}>Dark Theme</div>
+                          <div style={{ fontSize: 11, color: '#94a3b8' }}>Studio broadcast default</div>
+                        </div>
+                        {theme.mode === 'dark' && (
+                          <IconCheck size={18} style={{ color: 'var(--om-primary, #06b6f0)' }} />
+                        )}
+                      </button>
+
+                      {/* Light Mode Card */}
+                      <button
+                        type="button"
+                        onClick={() => theme.setMode('light')}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 12,
+                          padding: '14px 16px',
+                          background: theme.mode === 'light' ? '#ffffff' : '#1e293b',
+                          border: `2px solid ${theme.mode === 'light' ? 'var(--om-primary, #06b6f0)' : '#334155'}`,
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          color: theme.mode === 'light' ? '#0f172a' : '#f8fafc',
+                          textAlign: 'left'
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 38,
+                            height: 38,
+                            borderRadius: '50%',
+                            background: '#f1f5f9',
+                            border: '1px solid #cbd5e1',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: '#f59e0b',
+                            flexShrink: 0
+                          }}
+                        >
+                          <IconSun size={20} />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ fontSize: 13, fontWeight: 700 }}>Light Theme</div>
+                          <div style={{ fontSize: 11, color: theme.mode === 'light' ? '#475569' : '#94a3b8' }}>
+                            Clean daytime interface
+                          </div>
+                        </div>
+                        {theme.mode === 'light' && (
+                          <IconCheck size={18} style={{ color: 'var(--om-primary, #06b6f0)' }} />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Brand Theme Color Schemes */}
+                <div className="vmix-control-card" style={{ marginBottom: 16 }}>
+                  <div className="vmix-control-card__header">
+                    <strong>Theme Color Schemes</strong>
+                  </div>
+                  <div className="vmix-control-card__body">
+                    <p style={{ fontSize: 12, color: 'var(--om-text-secondary, #94a3b8)', marginBottom: 12 }}>
+                      Select a curated brand color profile to transform accents, tallies, slider highlights, and active borders.
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
+                      {THEME_COLOR_SCHEMES.map((scheme) => {
+                        const isSelected = theme.colorScheme === scheme.id
+                        return (
+                          <button
+                            key={scheme.id}
+                            type="button"
+                            onClick={() => theme.setColorScheme(scheme.id)}
+                            style={{
+                              padding: '10px 12px',
+                              background: isSelected ? 'rgba(6, 182, 240, 0.12)' : 'var(--om-card, #1f2937)',
+                              border: `1.5px solid ${isSelected ? 'var(--om-primary, #06b6f0)' : 'var(--om-border, #334155)'}`,
+                              borderRadius: 6,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 6,
+                              textAlign: 'left'
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <span
+                                  style={{
+                                    width: 14,
+                                    height: 14,
+                                    borderRadius: '50%',
+                                    background: scheme.dotColor1,
+                                    display: 'inline-block'
+                                  }}
+                                />
+                                <span
+                                  style={{
+                                    width: 14,
+                                    height: 14,
+                                    borderRadius: '50%',
+                                    background: scheme.dotColor2,
+                                    display: 'inline-block'
+                                  }}
+                                />
+                              </div>
+                              {isSelected && <IconCheck size={14} style={{ color: 'var(--om-primary, #06b6f0)' }} />}
+                            </div>
+                            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--om-text, #f8fafc)' }}>
+                              {scheme.name}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: 'var(--om-text-secondary, #94a3b8)', lineHeight: 1.25 }}>
+                              {scheme.description}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Custom UI Colors */}
+                <div className="vmix-control-card" style={{ marginBottom: 16 }}>
+                  <div className="vmix-control-card__header">
+                    <strong>Custom UI Colors</strong>
+                  </div>
+                  <div className="vmix-control-card__body">
+                    <p style={{ fontSize: 12, color: 'var(--om-text-secondary, #94a3b8)', marginBottom: 12 }}>
+                      Customize exact hex colors for the primary brand accent and secondary status highlight.
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
+                      <div className="vmix-form-group">
+                        <label>Primary Brand Accent Color</label>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <input
+                            type="color"
+                            value={customPrimaryInput}
+                            onChange={(e) => setCustomPrimaryInput(e.target.value)}
+                            style={{ width: 42, height: 32, padding: 0, border: 'none', borderRadius: 4, cursor: 'pointer', background: 'transparent' }}
+                          />
+                          <input
+                            type="text"
+                            value={customPrimaryInput}
+                            onChange={(e) => setCustomPrimaryInput(e.target.value)}
+                            placeholder="#06b6f0"
+                            style={{ flex: 1, fontFamily: 'monospace' }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="vmix-form-group">
+                        <label>Secondary Accent Color</label>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <input
+                            type="color"
+                            value={customAccentInput}
+                            onChange={(e) => setCustomAccentInput(e.target.value)}
+                            style={{ width: 42, height: 32, padding: 0, border: 'none', borderRadius: 4, cursor: 'pointer', background: 'transparent' }}
+                          />
+                          <input
+                            type="text"
+                            value={customAccentInput}
+                            onChange={(e) => setCustomAccentInput(e.target.value)}
+                            placeholder="#22c55e"
+                            style={{ flex: 1, fontFamily: 'monospace' }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                      <button
+                        type="button"
+                        className="vmix-dialog-btn vmix-dialog-btn--ok"
+                        onClick={() => {
+                          theme.setCustomColors(customPrimaryInput, customAccentInput)
+                          notify({
+                            type: 'success',
+                            title: 'Theme Applied',
+                            message: `Updated custom UI colors: Primary ${customPrimaryInput}, Accent ${customAccentInput}`
+                          })
+                        }}
+                      >
+                        Apply Custom Colors
+                      </button>
+                      <button
+                        type="button"
+                        className="vmix-dialog-btn"
+                        onClick={() => {
+                          theme.setColorScheme('default')
+                          setCustomPrimaryInput('#06b6f0')
+                          setCustomAccentInput('#22c55e')
+                          notify({
+                            type: 'info',
+                            title: 'Theme Reset',
+                            message: 'Restored default brand theme colors.'
+                          })
+                        }}
+                      >
+                        Reset to Defaults
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Live UI Color Usage & Preview */}
+                <div className="vmix-control-card">
+                  <div className="vmix-control-card__header">
+                    <strong>Live UI Component Preview</strong>
+                  </div>
+                  <div className="vmix-control-card__body">
+                    <p style={{ fontSize: 12, color: 'var(--om-text-secondary, #94a3b8)', marginBottom: 12 }}>
+                      Interactive preview showing how buttons, inputs, and cards render under the selected configuration.
+                    </p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        style={{
+                          background: 'var(--om-primary, #06b6f0)',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: 5,
+                          padding: '6px 14px',
+                          fontWeight: 700,
+                          fontSize: 12
+                        }}
+                      >
+                        Primary Button
+                      </button>
+                      <button
+                        type="button"
+                        style={{
+                          background: 'var(--om-accent, #22c55e)',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: 5,
+                          padding: '6px 14px',
+                          fontWeight: 700,
+                          fontSize: 12
+                        }}
+                      >
+                        Success / Live
+                      </button>
+                      <button
+                        type="button"
+                        style={{
+                          background: '#f59e0b',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: 5,
+                          padding: '6px 14px',
+                          fontWeight: 700,
+                          fontSize: 12
+                        }}
+                      >
+                        Warning Button
+                      </button>
+                      <button
+                        type="button"
+                        style={{
+                          background: '#ef4444',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: 5,
+                          padding: '6px 14px',
+                          fontWeight: 700,
+                          fontSize: 12
+                        }}
+                      >
+                        Danger Button
+                      </button>
+                      <button
+                        type="button"
+                        style={{
+                          background: 'transparent',
+                          color: 'var(--om-text, #f8fafc)',
+                          border: '1px solid var(--om-border, #334155)',
+                          borderRadius: 5,
+                          padding: '6px 14px',
+                          fontWeight: 600,
+                          fontSize: 12
+                        }}
+                      >
+                        Secondary Button
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -565,7 +916,6 @@ export function VMixSettingsModal({
                 <div className="vmix-control-card" style={{ marginBottom: 14 }}>
                   <div className="vmix-control-card__header">
                     <strong>Output 2 (Auxiliary / Secondary Bus)</strong>
-                    <span className="vmix-badge vmix-badge--pvw" style={{ fontSize: 10 }}>AUX FEED</span>
                   </div>
                   <div className="vmix-control-card__body">
                     <div className="vmix-form-group">
@@ -901,7 +1251,6 @@ export function VMixSettingsModal({
                 <div className="vmix-control-card" style={{ marginBottom: 14 }}>
                   <div className="vmix-control-card__header">
                     <strong>GPU Video Engine & Compositor</strong>
-                    <span className="vmix-badge vmix-badge--pgm" style={{ fontSize: 10 }}>DIRECT3D 11 / WEBGL 2</span>
                   </div>
                   <div className="vmix-control-card__body">
                     <div className="vmix-form-group">
@@ -2884,7 +3233,6 @@ export function VMixSettingsModal({
                 <div className="vmix-control-card" style={{ marginBottom: 14 }}>
                   <div className="vmix-control-card__header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong>OpenMix Studio</strong>
-                    <span className="vmix-badge vmix-badge--pgm" style={{ fontSize: 10 }}>GPL-3.0 OPEN SOURCE</span>
                   </div>
                   <div className="vmix-control-card__body">
                     <p style={{ margin: '0 0 10px', fontSize: 12, color: '#e2e8f0' }}>

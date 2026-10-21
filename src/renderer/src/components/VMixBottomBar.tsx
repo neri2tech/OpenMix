@@ -85,33 +85,8 @@ export function VMixBottomBar({
    * on the Stream button. Cleared as soon as connectivity is back.
    */
   const [internetDown, setInternetDown] = useState(false)
-  /**
-   * Build stamp of the running bundle, from getAppInfo(). Shown at the end of
-   * the status strip so an operator can tell this window apart from one left
-   * open by an older launch - see run.bat and tools/write-build-stamp.mjs.
-   */
-  const [buildStamp, setBuildStamp] = useState<string | null>(null)
-  const [diskSpace, setDiskSpace] = useState<import('@shared/bridge').DiskSpaceInfo | null>(null)
   const stateRef = useRef(state)
   stateRef.current = state
-
-  useEffect(() => {
-    let mounted = true
-    const updateDisk = async (): Promise<void> => {
-      try {
-        const info = await window.openmix?.getDiskSpace?.()
-        if (mounted && info) setDiskSpace(info)
-      } catch {
-        // Ignore
-      }
-    }
-    void updateDisk()
-    const timer = setInterval(() => void updateDisk(), 10000)
-    return () => {
-      mounted = false
-      clearInterval(timer)
-    }
-  }, [])
 
   const [streamMenuOpen, setStreamMenuOpen] = useState(false)
   const streamMenuRef = useRef<HTMLDivElement | null>(null)
@@ -134,13 +109,7 @@ export function VMixBottomBar({
       .catch(() => undefined)
   }, [])
 
-  useEffect(() => {
-    if (!window.openmix?.getAppInfo) return
-    void window.openmix
-      .getAppInfo()
-      .then((info) => setBuildStamp(info.buildTime))
-      .catch(() => undefined)
-  }, [])
+
 
   // ---------------------------------------------------------------------
   // Internet connectivity detection
@@ -853,7 +822,6 @@ export function VMixBottomBar({
   }, [record.running, record.startedAt, stream.running, stream.startedAt])
 
   const ffmpegMissing = encoders && !encoders.ffmpegPath
-  const resLabel = `${state.output.width >= 1920 ? '1080' : '720'}p${state.output.fps}`
   const recMode = state.record.overlayMode ?? 'with_overlays'
   const recordModeLabel = recMode === 'both' ? 'Dual' : recMode === 'no_overlays' ? 'Clean' : 'PGM'
   const streamChannels = state.streams ?? defaultStreamChannels(state.stream)
@@ -1129,42 +1097,6 @@ export function VMixBottomBar({
             Buses
           </button>
         )}
-
-        <div className="vmix-status-strip">
-          <span className="vmix-stat-badge vmix-stat-badge--res">{resLabel}</span>
-          <span className="vmix-stat-badge vmix-stat-badge--ex">EX</span>
-          {engine.stats.lastFrameMs > 35 && (
-            <span
-              className="vmix-stat-badge"
-              style={{ background: '#dc2626', color: '#fff', fontWeight: 'bold' }}
-              title="Rendering load is high. Consider enabling Low-End Mode (720p30)."
-            >
-              OVERLOAD
-            </span>
-          )}
-          <span className="vmix-stat-item">FPS: {Math.round(engine.stats.fps)}</span>
-          <span className="vmix-stat-item">Render Time: {Math.round(engine.stats.lastFrameMs)}ms</span>
-          <span className="vmix-stat-item">CPU Mem: 2%</span>
-          <span className="vmix-stat-item">CPU App: 1%</span>
-          <span className="vmix-stat-item">Total: 4%</span>
-          {diskSpace && (
-            <span
-              className="vmix-stat-item"
-              style={{ color: diskSpace.freeGb < 5 ? '#f87171' : undefined, fontWeight: diskSpace.freeGb < 5 ? 'bold' : 'normal' }}
-              title={`Free Disk Space on target recording drive: ${diskSpace.freeGb} GB / ${diskSpace.totalGb} GB (${diskSpace.percentFree}% free). Estimated recording time remaining: ~${diskSpace.estimatedRecordMinutes} min`}
-            >
-              Disk: {diskSpace.freeGb}G (~{diskSpace.estimatedRecordMinutes}m)
-            </span>
-          )}
-          {buildStamp && (
-            <span
-              className="vmix-stat-item"
-              title={`OpenMix build ${buildStamp} — the newest build produced by run.bat. A window left open by an older launch shows an older stamp.`}
-            >
-              Build: {buildStamp}
-            </span>
-          )}
-        </div>
 
         {/* Mini Peak Audio Meter */}
         <div className="vmix-mini-meter" title="Program Audio Peak">

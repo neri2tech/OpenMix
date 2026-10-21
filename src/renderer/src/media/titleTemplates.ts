@@ -16,6 +16,7 @@
 import type {
   TitleFieldKey,
   TitleLayerAnimation,
+  TitleShapeLayer,
   TitleTemplate,
   TitleTemplateCategory,
   TitleTemplateLayer
@@ -93,10 +94,12 @@ const RECT = (
     strokeWidth: number
     cornerRadius: number
     opacity: number
+    gradient: TitleShapeLayer['gradient']
+    starfield: TitleShapeLayer['starfield']
   }> = {}
 ): TitleTemplateLayer => ({
   id: createId('sh'),
-  name: 'Shape',
+  name: overrides.starfield ? 'Backdrop' : 'Shape',
   kind: 'shape',
   rect,
   rotation: 0,
@@ -105,11 +108,15 @@ const RECT = (
   data: {
     kind: 'shape',
     shape: overrides.shape ?? 'rectangle',
-    fill: overrides.fill ?? '#0f172a',
+    // A star-field layer paints stars, not a backdrop — leave it transparent
+    // so it doesn't paint an opaque rectangle over the gradients beneath it.
+    fill: overrides.fill ?? (overrides.starfield ? 'rgba(0, 0, 0, 0)' : '#0f172a'),
     fillField: overrides.fillField,
     stroke: overrides.stroke,
     strokeWidth: overrides.strokeWidth ?? 0,
-    cornerRadius: overrides.cornerRadius ?? 0
+    cornerRadius: overrides.cornerRadius ?? 0,
+    gradient: overrides.gradient,
+    starfield: overrides.starfield
   }
 })
 
@@ -701,6 +708,240 @@ const bottomBadge = template(
   fade(300)
 )
 
+/* ------------------------------------------- Bible display (full frame) */
+
+/**
+ * Shared "open space" backdrop: a deep navy base, four coloured nebula lobes
+ * and a procedural star field. Split out so the full-screen and picture-in-
+ * picture templates stay visually identical frame-for-frame.
+ *
+ * Every fill is procedural and rect-relative, so these render crisply at any
+ * output resolution and cost nothing to ship.
+ */
+const spaceBase = (seed: number): TitleTemplateLayer[] => [
+  RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+    gradient: {
+      type: 'linear',
+      angle: 115,
+      stops: [
+        { offset: 0, color: '#0b1030' },
+        { offset: 0.55, color: '#180d3d' },
+        { offset: 1, color: '#04050f' }
+      ]
+    }
+  }),
+  RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+    gradient: {
+      type: 'radial', cx: 0.18, cy: 0.28, radius: 0.46,
+      stops: [
+        { offset: 0, color: '#8b3ad6', opacity: 0.58 },
+        { offset: 0.55, color: '#6d28b8', opacity: 0.18 },
+        { offset: 1, color: '#6d28b8', opacity: 0 }
+      ]
+    }
+  }),
+  RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+    gradient: {
+      type: 'radial', cx: 0.34, cy: 0.78, radius: 0.44,
+      stops: [
+        { offset: 0, color: '#d6338f', opacity: 0.5 },
+        { offset: 0.5, color: '#a01f6a', opacity: 0.16 },
+        { offset: 1, color: '#b21f74', opacity: 0 }
+      ]
+    }
+  }),
+  RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+    gradient: {
+      type: 'radial', cx: 0.68, cy: 0.18, radius: 0.42,
+      stops: [
+        { offset: 0, color: '#2f66e0', opacity: 0.5 },
+        { offset: 0.55, color: '#1d3f9e', opacity: 0.16 },
+        { offset: 1, color: '#1d3f9e', opacity: 0 }
+      ]
+    }
+  }),
+  RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+    gradient: {
+      type: 'radial', cx: 0.88, cy: 0.72, radius: 0.4,
+      stops: [
+        { offset: 0, color: '#3f2ad0', opacity: 0.42 },
+        { offset: 1, color: '#3b2ad0', opacity: 0 }
+      ]
+    }
+  }),
+  RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+    starfield: { seed, count: 2600, brightness: 0.9, size: 1.6, color: '#ffffff', glowRatio: 0.03 }
+  })
+]
+
+/**
+ * The gold reference heading from the reference design — heavy weight, black
+ * outline so it survives on top of a bright nebula.
+ */
+const referenceHeading = (
+  rect: { x: number; y: number; width: number; height: number },
+  fontSize = 56
+): TitleTemplateLayer =>
+  TEXT('{{subtext}}', fontSize, rect, {
+    align: 'center',
+    paddingX: 12,
+    paddingY: 4,
+    color: '#ffd400',
+    colorField: 'color2',
+    fontWeight: 900,
+    letterSpacing: 1,
+    fixedFontSize: true,
+    stroke: { color: '#05060f', width: 6 },
+    shadow: { color: 'rgba(0, 0, 0, 0.75)', blur: 10, offsetX: 0, offsetY: 3 }
+  })
+
+/** The verse body — bold white, centred, word-wrapped across several lines. */
+const verseBody = (
+  rect: { x: number; y: number; width: number; height: number },
+  fontSize = 60,
+  maxLines = 7
+): TitleTemplateLayer =>
+  TEXT('{{text}}', fontSize, rect, {
+    align: 'center',
+    paddingX: 10,
+    paddingY: 10,
+    color: '#ffffff',
+    fontWeight: 800,
+    wrap: true,
+    lineHeight: 1.3,
+    valign: 'middle',
+    maxLines,
+    fixedFontSize: true,
+    shadow: { color: 'rgba(0, 0, 0, 0.6)', blur: 12, offsetX: 0, offsetY: 3 }
+  })
+
+/** 25. Full-screen scripture on an open-space backdrop. */
+const bibleFullScreen = template(
+  'preset-bible-fullscreen-space',
+  'Scripture Full Screen (Space)',
+  'bible',
+  [
+    ...spaceBase(0x5eed01),
+    // Gentle scrim at the bottom keeps long passages readable.
+    RECT({ x: 0, y: 0.55, width: 1, height: 0.45 }, {
+      gradient: {
+        type: 'linear',
+        angle: 90,
+        stops: [
+          { offset: 0, color: '#02030c', opacity: 0 },
+          { offset: 1, color: '#02030c', opacity: 0.55 }
+        ]
+      }
+    }),
+    referenceHeading({ x: 0.06, y: 0.07, width: 0.88, height: 0.1 }),
+    verseBody({ x: 0.06, y: 0.22, width: 0.88, height: 0.64 }),
+    IMG({ x: 0.885, y: 0.03, width: 0.085, height: 0.085 }, {
+      source: 'logo', placeholderColor: 'rgba(0, 0, 0, 0)', placeholderText: '',
+      filePathField: 'logoFilePath', preserveAspectRatio: true
+    })
+  ],
+  'Verse centred over a star field with the gold reference above it — the classic church full-screen scripture.',
+  fade(600)
+)
+
+/** 26. Full-screen scripture with the presenter in a panel on the right. */
+const bibleWithPresenter = template(
+  'preset-bible-fullscreen-presenter',
+  'Scripture Full Screen + Presenter',
+  'bible',
+  [
+    ...spaceBase(0x5eed02),
+    // Darken the text side so white type always has contrast.
+    RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+      gradient: {
+        type: 'linear',
+        angle: 0,
+        stops: [
+          { offset: 0, color: '#01020a', opacity: 0.62 },
+          { offset: 0.62, color: '#01020a', opacity: 0.18 },
+          { offset: 1, color: '#01020a', opacity: 0 }
+        ]
+      }
+    }),
+    RECT({ x: 0.752, y: 0.172, width: 0.243, height: 0.775 }, {
+      shape: 'rectangle', fill: 'rgba(8, 12, 36, 0.6)',
+      stroke: 'rgba(255, 255, 255, 0.65)', strokeWidth: 2
+    }),
+    IMG({ x: 0.755, y: 0.175, width: 0.237, height: 0.769 }, {
+      source: 'file', placeholderColor: '#0d1436', placeholderText: 'PRESENTER',
+      filePathField: 'imageFilePath', preserveAspectRatio: true
+    }),
+    referenceHeading({ x: 0.05, y: 0.1, width: 0.68, height: 0.095 }, 46),
+    verseBody({ x: 0.05, y: 0.24, width: 0.68, height: 0.6 }, 52, 8),
+    IMG({ x: 0.885, y: 0.03, width: 0.085, height: 0.085 }, {
+      source: 'logo', placeholderColor: 'rgba(0, 0, 0, 0)', placeholderText: '',
+      filePathField: 'logoFilePath', preserveAspectRatio: true
+    })
+  ],
+  'Same star field, with the scripture on the left and the preacher framed on the right.',
+  fade(600)
+)
+
+/** 27. Split layout — presenter beside a gradient scripture card. */
+const bibleSplitCard = template(
+  'preset-bible-split-card',
+  'Split: Presenter + Scripture Card',
+  'bible',
+  [
+    RECT({ x: 0, y: 0, width: 1, height: 1 }, {
+      gradient: {
+        type: 'linear',
+        angle: 100,
+        stops: [
+          { offset: 0, color: '#222c52' },
+          { offset: 0.5, color: '#161d3c' },
+          { offset: 1, color: '#0a0e22' }
+        ]
+      }
+    }),
+    RECT({ x: 0.026, y: 0.075, width: 0.283, height: 0.605 }, {
+      shape: 'rectangle', fill: 'rgba(10, 14, 34, 0.85)',
+      stroke: 'rgba(255, 255, 255, 0.28)', strokeWidth: 1.5
+    }),
+    IMG({ x: 0.03, y: 0.08, width: 0.275, height: 0.595 }, {
+      source: 'file', placeholderColor: '#141c3e', placeholderText: 'PRESENTER',
+      filePathField: 'imageFilePath', preserveAspectRatio: true
+    }),
+    RECT({ x: 0.336, y: 0.075, width: 0.638, height: 0.605 }, {
+      shape: 'rounded', cornerRadius: 6,
+      gradient: {
+        type: 'linear',
+        angle: 40,
+        stops: [
+          { offset: 0, color: '#0f766e' },
+          { offset: 0.45, color: '#4c1d95' },
+          { offset: 1, color: '#b3185c' }
+        ]
+      }
+    }),
+    TEXT('{{text}}', 38, { x: 0.358, y: 0.125, width: 0.594, height: 0.385 }, {
+      align: 'center', paddingX: 8, paddingY: 6, color: '#ffffff', fontWeight: 500,
+      wrap: true, lineHeight: 1.42, valign: 'middle', maxLines: 7, fixedFontSize: true,
+      fontFamily: 'Georgia, "Times New Roman", serif'
+    }),
+    RECT({ x: 0.567, y: 0.552, width: 0.176, height: 0.056 }, {
+      shape: 'rounded', cornerRadius: 2,
+      fill: 'rgba(0, 0, 0, 0.001)',
+      stroke: 'rgba(255, 255, 255, 0.85)', strokeWidth: 1.5
+    }),
+    TEXT('{{subtext}}', 19, { x: 0.567, y: 0.552, width: 0.176, height: 0.056 }, {
+      align: 'center', paddingX: 8, paddingY: 6, color: '#ffffff', fontWeight: 700,
+      letterSpacing: 2, fixedFontSize: true
+    }),
+    IMG({ x: 0.885, y: 0.03, width: 0.085, height: 0.085 }, {
+      source: 'logo', placeholderColor: 'rgba(0, 0, 0, 0)', placeholderText: '',
+      filePathField: 'logoFilePath', preserveAspectRatio: true
+    })
+  ],
+  'Presenter on the left, gradient scripture card with an outlined reference pill on the right.',
+  fade(400)
+)
+
 /* ----------------------------------------------------------- exported list */
 
 export const PRESET_TITLE_TEMPLATES: TitleTemplate[] = [
@@ -727,7 +968,10 @@ export const PRESET_TITLE_TEMPLATES: TitleTemplate[] = [
   translucentLT,
   topLogoBar,
   headshotLT,
-  bottomBadge
+  bottomBadge,
+  bibleFullScreen,
+  bibleWithPresenter,
+  bibleSplitCard
 ]
 
 /** Lookup by id; falls back to the first preset. */

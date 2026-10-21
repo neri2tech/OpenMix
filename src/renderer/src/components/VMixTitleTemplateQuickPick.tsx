@@ -9,7 +9,12 @@
  */
 
 import { useMemo, useState } from 'react'
-import type { ProjectState, TitleTemplate, TitleTemplateBindings } from '@shared/types'
+import type {
+  ProjectState,
+  TitleTemplate,
+  TitleTemplateBindings,
+  TitleTemplateCategory
+} from '@shared/types'
 import {
   PRESET_TITLE_TEMPLATES
 } from '../media/titleTemplates'
@@ -51,12 +56,15 @@ export function VMixTitleTemplateQuickPick({
   onOpenDesigner
 }: VMixTitleTemplateQuickPickProps): React.JSX.Element {
   const userTemplates = state.customTitleTemplates ?? []
-  const [filter, setFilter] = useState<'all' | 'lower-third' | 'ticker' | 'corner'>('all')
+  const [filter, setFilter] = useState<TitleTemplateCategory | 'all'>('all')
 
   /**
-   * Merge user-saved + preset templates, then narrow by filter. We don't
-   * surface every preset — the goal is "see at a glance which templates are
-   * worth trying", so a curated top-9 plus category filters is enough.
+   * Merge user-saved + preset templates, then narrow by filter.
+   *
+   * "All" stays a curated shortlist — the goal is "see at a glance which
+   * templates are worth trying". Picking a category instead shows every
+   * template in it, so newer presets (and the Bible display layouts) are
+   * reachable without scrolling a long unfiltered grid.
    */
   const allTemplates: TitleTemplate[] = useMemo(() => {
     const combined = [...userTemplates, ...PRESET_TITLE_TEMPLATES]
@@ -64,6 +72,11 @@ export function VMixTitleTemplateQuickPick({
   }, [userTemplates])
 
   const featured = useMemo(() => {
+    // A specific category: show the whole category, presets + user saves.
+    if (filter !== 'all') {
+      return allTemplates.filter((t) => t.category === filter)
+    }
+
     const out: TitleTemplate[] = []
     for (const id of QUICK_PICK_IDS) {
       const tpl = allTemplates.find((t) => t.id === id)
@@ -73,8 +86,7 @@ export function VMixTitleTemplateQuickPick({
     for (const tpl of allTemplates) {
       if (!tpl.isPreset && !out.some((t) => t.id === tpl.id)) out.push(tpl)
     }
-    if (filter === 'all') return out
-    return out.filter((t) => t.category === filter)
+    return out
   }, [allTemplates, filter])
 
   // `crisp` re-syncs the drawing buffer to the displayed pixel size on every
@@ -94,6 +106,7 @@ export function VMixTitleTemplateQuickPick({
         />
         <FilterChip label="Tickers" active={filter === 'ticker'} onClick={() => setFilter('ticker')} />
         <FilterChip label="Corners" active={filter === 'corner'} onClick={() => setFilter('corner')} />
+        <FilterChip label="Bible" active={filter === 'bible'} onClick={() => setFilter('bible')} />
         <span style={{ flex: 1 }} />
         <button
           type="button"

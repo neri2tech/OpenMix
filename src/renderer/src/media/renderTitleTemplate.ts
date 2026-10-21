@@ -301,6 +301,150 @@ function resolveColor(
   return staticColour
 }
 
+/* -------------------------------------------------- gradients & star fields */
+
+/** Deterministic PRNG — the star field must be identical every frame. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0
+  return function next(): number {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * Build a CanvasGradient from structured template data.
+ *
+ * Coordinates are resolved against the layer rect (not the canvas), so a
+ * template authored at 1920×1080 renders the same way at 1080p, 4K or in a
+ * 480 px designer thumbnail. Returns null if the browser refuses the stops.
+ */
+function createGradientFill(
+  ctx: CanvasRenderingContext2D,
+  gradient: NonNullable<import('@shared/types').TitleShapeLayer['gradient']>,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number
+): CanvasGradient | null {
+  try {
+    let grad: CanvasGradient
+    if (gradient.type === 'radial') {
+      const cx = lx + lw * (gradient.cx ?? 0.5)
+      const cy = ly + lh * (gradient.cy ?? 0.5)
+      const r = Math.max(1, Math.max(lw, lh) * (gradient.radius ?? 0.5))
+      grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
+    } else {
+      const angle = ((gradient.angle ?? 0) * Math.PI) / 180
+      const cx = lx + lw / 2
+      const cy = ly + lh / 2
+      const dx = Math.cos(angle)
+      const dy = Math.sin(angle)
+      // Half-length of the gradient axis through the rect centre.
+      const half = Math.max(1, (Math.abs(lw * dx) + Math.abs(lh * dy)) / 2)
+      grad = ctx.createLinearGradient(cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half)
+    }
+    for (const stop of gradient.stops) {
+      const offset = Math.max(0, Math.min(1, stop.offset))
+      grad.addColorStop(offset, stop.opacity === undefined ? stop.color : withAlpha(stop.color, stop.opacity))
+    }
+    return grad
+  } catch {
+    return null
+  }
+}
+
+/** Apply an alpha multiplier to a hex/rgb colour string. */
+function withAlpha(colour: string, alpha: number): string {
+  const a = Math.max(0, Math.min(1, alpha))
+  if (colour.startsWith('#')) {
+    const hex = colour.slice(1)
+    const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex
+    if (full.length === 6) {
+      const num = Number.parseInt(full, 16)
+      return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${a})`
+    }
+  }
+  return colour
+}
+
+/**
+ * Star fields are rasterised once into an offscreen canvas and then blitted.
+ * Painting ~3000 stars directly every frame would cost several milliseconds
+ * of 2D canvas work per repaint; a cached bitmap costs one `drawImage`.
+ */
+const starfieldCache = new Map<string, HTMLCanvasElement | null>()
+
+function drawStarfield(
+  ctx: CanvasRenderingContext2D,
+  starfield: NonNullable<import('@shared/types').TitleShapeLayer['starfield']>,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number
+): void {
+  const w = Math.max(1, Math.round(lw))
+  const h = Math.max(1, Math.round(lh))
+  // Keep star density constant regardless of output resolution.
+  const density = starfield.count / (1920 * 1080)
+  const count = Math.max(0, Math.round(density * w * h))
+  if (count === 0 || w === 0 || h === 0) return
+
+  const colour = starfield.color ?? '#ffffff'
+  const glowRatio = starfield.glowRatio ?? 0.04
+  const key = `${starfield.seed}|${w}x${h}|${count}|${starfield.brightness}|${starfield.size}|${colour}|${glowRatio}`
+
+  let plate = starfieldCache.get(key)
+  if (plate === undefined) {
+    plate = null
+    if (typeof document !== 'undefined') {
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const plateCtx = canvas.getContext('2d')
+        if (plateCtx) {
+          const rand = mulberry32(starfield.seed)
+          plateCtx.fillStyle = colour
+          for (let i = 0; i < count; i++) {
+            const sx = rand() * w
+            const sy = rand() * h
+            const magnitude = Math.pow(rand(), 2.2) // many faint, few bright
+            const radius = Math.max(0.4, starfield.size * (0.4 + magnitude) * (w / 1920))
+            const alpha = Math.max(0, Math.min(1, starfield.brightness * (0.25 + magnitude * 0.75)))
+            plateCtx.globalAlpha = alpha
+            plateCtx.beginPath()
+            plateCtx.arc(sx, sy, radius, 0, Math.PI * 2)
+            plateCtx.fill()
+            if (rand() < glowRatio) {
+              // Soft bloom around the brightest stars.
+              plateCtx.globalAlpha = alpha * 0.18
+              plateCtx.beginPath()
+              plateCtx.arc(sx, sy, radius * 4.5, 0, Math.PI * 2)
+              plateCtx.fill()
+            }
+          }
+          plateCtx.globalAlpha = 1
+          plate = canvas
+        }
+      } catch {
+        plate = null
+      }
+    }
+    starfieldCache.set(key, plate)
+  }
+
+  if (plate) ctx.drawImage(plate, lx, ly, lw, lh)
+}
+
+/** Test seam — lets unit tests clear cached rasterised plates. */
+export function clearStarfieldCache(): void {
+  starfieldCache.clear()
+}
+
 function drawShape(
   ctx: CanvasRenderingContext2D,
   layer: TitleTemplateLayer,
@@ -313,7 +457,11 @@ function drawShape(
   const data = layer.data
   if (data.kind !== 'shape') return
   const fill = resolveColor(data.fill, data.fillField, bindings)
-  ctx.fillStyle = fill
+  // A structured gradient wins over the flat fill, unless the operator has
+  // actively bound a runtime colour to this layer.
+  const dynamicFill = data.fillField ? resolveColor('', data.fillField, bindings) : ''
+  const gradient = data.gradient && !dynamicFill ? createGradientFill(ctx, data.gradient, lx, ly, lw, lh) : null
+  ctx.fillStyle = gradient ?? (dynamicFill || fill)
   switch (data.shape) {
     case 'rectangle':
       ctx.fillRect(lx, ly, lw, lh)
@@ -363,6 +511,9 @@ function drawShape(
       ctx.strokeStyle = prev
       break
     }
+  }
+  if (data.starfield) {
+    drawStarfield(ctx, data.starfield, lx, ly, lw, lh)
   }
   if (data.stroke && data.strokeWidth) {
     ctx.strokeStyle = data.stroke

@@ -903,8 +903,6 @@ export function VMixAddInputDialog({
               <span className="om-header-title">Add Input</span>
               <span className="om-header-subtitle">
                 <span>{activeMeta.label}</span>
-                <span>•</span>
-                <span>{activeMeta.badge || 'Source'}</span>
               </span>
             </div>
           </div>
@@ -969,7 +967,6 @@ export function VMixAddInputDialog({
                       >
                         <IconComp size={16} className="om-nav-icon" />
                         <span className="om-nav-label">{cat.label}</span>
-                        {cat.badge && <span className="om-nav-badge">{cat.badge}</span>}
                       </button>
                     )
                   })}
@@ -983,9 +980,6 @@ export function VMixAddInputDialog({
             <div className="om-config-header">
               <div className="om-config-title">
                 {activeMeta.label}
-                <span className="om-nav-badge" style={{ fontSize: 10, padding: '2px 8px' }}>
-                  {activeMeta.badge}
-                </span>
               </div>
               <div className="om-config-desc">{activeMeta.description}</div>
             </div>

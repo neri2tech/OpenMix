@@ -5,6 +5,7 @@ import { AudioEngine } from './media/audioEngine'
 import { Shell } from './components/Shell'
 import { FullscreenOutputView } from './components/FullscreenOutputView'
 import { notify } from './components/VMixNotificationToast'
+import { initTheme } from './theme/themeManager'
 
 /**
  * Application root.
@@ -13,6 +14,9 @@ import { notify } from './components/VMixNotificationToast'
  * the dedicated FullscreenOutputView component.
  */
 export default function App(): React.JSX.Element {
+  useEffect(() => {
+    initTheme()
+  }, [])
   const isFullscreenWindow =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('fullscreen') === '1'

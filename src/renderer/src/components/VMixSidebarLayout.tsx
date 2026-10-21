@@ -95,9 +95,6 @@ export function VMixSidebarLayout<K extends string>({
                       title={item.description ?? item.label}
                     >
                       <span className="vmix-sidebar-layout__nav-label">{item.label}</span>
-                      {item.badge !== undefined && (
-                        <span className="vmix-sidebar-layout__nav-badge">{item.badge}</span>
-                      )}
                     </button>
                   </li>
                 )

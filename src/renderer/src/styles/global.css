@@ -58,6 +58,65 @@
   font-size: 12px;
 }
 
+/* OpenMix Studio Console semantic layer.  Component rules below intentionally
+   inherit these tokens so theme changes never need a second visual system. */
+:root {
+  --om-window: #0E1625;
+  --om-panel-raised: #1B293B;
+  --om-border-subtle: #263447;
+  --om-border-focus: #16D9E3;
+  --om-primary-pressed: #075BC0;
+  --om-text-disabled: #64748B;
+  --om-preview: #16D9E3;
+  --om-program: #F04452;
+  --om-ready: #25D39B;
+  --om-info: #168BFF;
+  --om-radius-sm: 5px;
+  --om-radius-md: 8px;
+  --om-radius-lg: 12px;
+  --om-motion-fast: 120ms;
+  --om-motion-normal: 180ms;
+  --om-motion-slow: 280ms;
+}
+
+html, body, #root { background: var(--om-bg); color: var(--om-text); }
+
+button {
+  background: var(--om-surface);
+  border: 1px solid var(--om-border);
+  border-radius: var(--om-radius-sm);
+  color: var(--om-text-secondary);
+  transition: background var(--om-motion-fast) ease, border-color var(--om-motion-fast) ease, color var(--om-motion-fast) ease, transform var(--om-motion-fast) ease;
+}
+button:hover:not(:disabled) { background: var(--om-surface-hover); border-color: var(--om-border-focus); color: var(--om-text); }
+button:active:not(:disabled) { background: var(--om-primary-pressed); transform: translateY(1px); }
+input, select { background: var(--om-window); border-color: var(--om-border); color: var(--om-text); border-radius: var(--om-radius-sm); }
+input:focus, select:focus { border-color: var(--om-border-focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--om-cyan) 18%, transparent); }
+
+.vmix-app { background: var(--om-bg); }
+.vmix-titlebar { height: 48px; padding: 0 12px; background: var(--om-window); border-bottom: 1px solid var(--om-border-subtle); }
+.vmix-top-btn { color: var(--om-text-secondary); border-right-color: var(--om-border-subtle); border-radius: var(--om-radius-sm); }
+.vmix-top-btn:hover { background: var(--om-surface-hover); color: var(--om-text); }
+.vmix-top-btn--preset, .vmix-top-btn--settings { background: var(--om-panel); border: 1px solid var(--om-border); }
+.vmix-session-badge { background: var(--om-panel); border-color: var(--om-border); border-radius: var(--om-radius-sm); }
+.vmix-dropdown-menu, .vmix-category-context-menu { background: var(--om-overlay-bg, var(--om-window)); border-color: var(--om-border); border-radius: var(--om-radius-md); box-shadow: 0 16px 40px rgba(0,0,0,.38); overflow: hidden; }
+
+.vmix-monitors-wrap { gap: 10px; padding: 10px; background: var(--om-bg); }
+.vmix-monitor { border-radius: var(--om-radius-md); background: var(--om-panel); border-color: var(--om-border); overflow: hidden; box-shadow: 0 10px 24px rgba(0,0,0,.18); }
+.vmix-monitor--preview { border-color: color-mix(in srgb, var(--om-preview) 72%, var(--om-border)); }
+.vmix-monitor--program { border-color: color-mix(in srgb, var(--om-program) 78%, var(--om-border)); }
+.vmix-monitor__header--orange { background: color-mix(in srgb, var(--om-preview) 14%, var(--om-panel)); border-bottom: 1px solid color-mix(in srgb, var(--om-preview) 48%, var(--om-border)); }
+.vmix-monitor__header--green { background: color-mix(in srgb, var(--om-program) 14%, var(--om-panel)); border-bottom: 1px solid color-mix(in srgb, var(--om-program) 48%, var(--om-border)); }
+
+.vmix-category-bar, .vmix-bottom-bar, .vmix-mixer-dock { background: var(--om-panel); border-color: var(--om-border-subtle); }
+.vmix-category-tab { background: transparent; border-color: transparent; color: var(--om-muted); border-radius: var(--om-radius-sm); }
+.vmix-category-tab.is-active { background: var(--om-surface-active); color: var(--om-text); border-color: var(--om-primary); }
+.vmix-card { background: var(--om-panel); border-color: var(--om-border); border-radius: var(--om-radius-md); box-shadow: 0 8px 18px rgba(0,0,0,.16); }
+.vmix-card:hover { border-color: var(--om-primary); }
+.vmix-card.is-preview { border-color: var(--om-preview); box-shadow: 0 0 0 1px color-mix(in srgb, var(--om-preview) 28%, transparent); }
+.vmix-card.is-program { border-color: var(--om-program); box-shadow: 0 0 0 1px color-mix(in srgb, var(--om-program) 24%, transparent); }
+.vmix-mixer-strip { background: var(--om-window); border-color: var(--om-border-subtle); border-radius: var(--om-radius-sm); }
+
 /* --------------------------------------------------------- App-wide scrollbars
    The Windows default scrollbar is bright white and ~17 px wide, which
    clashes with the dark UI and wastes space. These rules theme every
@@ -6304,5 +6363,454 @@ body.vmix-resizing-col * {
   background: #334155;
   margin: 3px 0;
 }
+
+/* ==========================================================================
+   Compact Footer Telemetry Status Bar (Image 3 Precision Layout)
+   ========================================================================== */
+
+.vmix-footer-status-bar {
+  height: 25px;
+  background: #0d121a;
+  border-top: 1px solid #1e2634;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 12px;
+  flex-shrink: 0;
+  z-index: 85;
+  user-select: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+.vmix-status-strip--compact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.vmix-stat-badge--overload {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  font-weight: 700;
+  animation: vmix-pulse-live 1s infinite alternate;
+}
+
+/* ==========================================================================
+   Light Theme & Dynamic Color Schemes (Image 2 Brand Architecture)
+   ========================================================================== */
+
+[data-theme="light"],
+.theme-light {
+  color-scheme: light;
+  --om-bg: #f1f5f9;
+  --om-sidebar: #ffffff;
+  --om-panel: #f8fafc;
+  --om-surface: #ffffff;
+  --om-surface-hover: #f1f5f9;
+  --om-border: #cbd5e1;
+  --om-border-subtle: #e2e8f0;
+  --om-text: #0f172a;
+  --om-text-secondary: #475569;
+  --om-muted: #64748b;
+
+  --vmix-bg-app: #f1f5f9;
+  --vmix-bg-bar: #e2e8f0;
+  --vmix-bg-panel: #f8fafc;
+  --vmix-bg-surface: #ffffff;
+  --vmix-bg-btn: #ffffff;
+  --vmix-bg-btn-hover: #f1f5f9;
+  --vmix-border: #cbd5e1;
+  --vmix-border-dark: #94a3b8;
+  --vmix-text: #0f172a;
+  --vmix-text-dim: #334155;
+  --vmix-text-faint: #64748b;
+}
+
+/* Light Theme: Base App & Backgrounds */
+[data-theme="light"] body,
+[data-theme="light"] .vmix-app {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+/* Light Theme: Top Titlebar */
+[data-theme="light"] .vmix-titlebar {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  border-bottom: 1px solid #cbd5e1;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+[data-theme="light"] .vmix-top-btn {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #1e293b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .vmix-top-btn:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-top-btn--preset {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-session-badge {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .vmix-session-badge-name {
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-session-badge.is-untitled {
+  border-color: #f59e0b;
+}
+
+[data-theme="light"] .vmix-dropdown-menu,
+[data-theme="light"] .vmix-preset-dropdown {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="light"] .vmix-dropdown-menu button {
+  color: #1e293b;
+}
+
+[data-theme="light"] .vmix-dropdown-menu button:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+/* Light Theme: Production Action Bar (relocated below preview windows, above tabs) */
+[data-theme="light"] .vmix-bottom-bar {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  border-top: 1px solid #cbd5e1;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+[data-theme="light"] .vmix-btn-with-cog {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .vmix-action-btn {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-action-btn:hover {
+  background: #f8fafc;
+}
+
+[data-theme="light"] .vmix-action-cog {
+  background: #f8fafc;
+  border-left-color: #cbd5e1;
+  color: #475569;
+}
+
+[data-theme="light"] .vmix-action-cog:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-overlay-master-btn {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #1e293b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .vmix-overlay-master-btn:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+/* Light Theme: Category Tabs Bar */
+[data-theme="light"] .vmix-category-bar {
+  background: #e2e8f0;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+[data-theme="light"] .vmix-cat-tab {
+  background: #ffffff;
+  color: #334155;
+  border-color: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-cat-tab:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-cat-tab.is-active {
+  background: #ffffff;
+  color: var(--om-primary, #0284c7);
+  border-color: var(--om-primary, #0284c7);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="light"] .vmix-cat-search {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-cat-search::placeholder {
+  color: #94a3b8;
+}
+
+/* Light Theme: Workspace Inputs Area & Cards */
+[data-theme="light"] .vmix-workspace-bottom,
+[data-theme="light"] .vmix-inputs-area {
+  background: #f1f5f9;
+}
+
+[data-theme="light"] .vmix-inputs-empty {
+  color: #64748b;
+}
+
+[data-theme="light"] .vmix-input-card {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+[data-theme="light"] .vmix-input-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-input-header {
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  color: #334155;
+}
+
+[data-theme="light"] .vmix-input-footer {
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+[data-theme="light"] .vmix-quick-btn {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+
+[data-theme="light"] .vmix-quick-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+/* Light Theme: Audio Mixer Dock */
+[data-theme="light"] .vmix-audio-mixer-dock {
+  background: #f8fafc;
+  border-left: 1px solid #cbd5e1;
+}
+
+[data-theme="light"] .vmix-audio-mixer-header {
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-audio-channel {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .vmix-audio-channel-title {
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-audio-master-strip {
+  background: #ffffff;
+  border-color: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-fader-track {
+  background: #e2e8f0;
+}
+
+/* Light Theme: Transition Column & T-Bar */
+[data-theme="light"] .vmix-transition-column {
+  background: #e2e8f0;
+  border-left: 1px solid #cbd5e1;
+  border-right: 1px solid #cbd5e1;
+}
+
+[data-theme="light"] .vmix-trans-btn {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .vmix-trans-btn:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+[data-theme="light"] .vmix-tbar-track {
+  background: #cbd5e1;
+}
+
+/* Light Theme: Modals & Dialogs */
+[data-theme="light"] .vmix-modal-backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+[data-theme="light"] .vmix-dialog,
+[data-theme="light"] .vmix-modal,
+[data-theme="light"] .om-dialog-window,
+[data-theme="light"] .vmix-settings-modal {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.05);
+}
+
+[data-theme="light"] .vmix-dialog-header,
+[data-theme="light"] .om-dialog-header,
+[data-theme="light"] .vmix-control-card__header {
+  background: #f8fafc;
+  border-bottom-color: #e2e8f0;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-control-card {
+  background: #ffffff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+
+[data-theme="light"] .vmix-dialog-body,
+[data-theme="light"] .om-region-config,
+[data-theme="light"] .om-region-preview {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+[data-theme="light"] .om-region-nav {
+  background: #f8fafc;
+  border-right-color: #e2e8f0;
+}
+
+[data-theme="light"] .om-nav-item {
+  color: #334155;
+}
+
+[data-theme="light"] .om-nav-item:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+[data-theme="light"] .om-nav-item.is-active {
+  background: rgba(6, 182, 240, 0.12);
+  color: var(--om-primary, #0284c7);
+  font-weight: 700;
+}
+
+[data-theme="light"] .om-nav-group-title {
+  color: #64748b;
+}
+
+[data-theme="light"] .om-form-input,
+[data-theme="light"] .om-form-select,
+[data-theme="light"] .om-form-textarea,
+[data-theme="light"] .vmix-select,
+[data-theme="light"] input[type="text"]:not(.vmix-cat-search),
+[data-theme="light"] input[type="number"],
+[data-theme="light"] select {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+[data-theme="light"] .om-form-label,
+[data-theme="light"] .vmix-form-group label {
+  color: #334155;
+}
+
+[data-theme="light"] .vmix-dialog-btn {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #1e293b;
+}
+
+[data-theme="light"] .vmix-dialog-btn:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+[data-theme="light"] .vmix-dialog-btn--ok {
+  background: var(--om-primary, #0284c7);
+  border-color: var(--om-primary, #0284c7);
+  color: #ffffff;
+}
+
+[data-theme="light"] .vmix-dialog-btn--ok:hover {
+  background: var(--om-primary-hover, #0369a1);
+}
+
+/* Light Theme: Bottom Telemetry Status Bar */
+[data-theme="light"] .vmix-footer-status-bar {
+  background: #e2e8f0;
+  border-top-color: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-status-strip--compact {
+  color: #475569;
+}
+
+[data-theme="light"] .vmix-stat-badge--ex {
+  background: #cbd5e1;
+  color: #1e293b;
+}
+
+/* Light Theme: Resizable Panel Divider */
+[data-theme="light"] .vmix-panel-divider {
+  background: #cbd5e1;
+}
+
+[data-theme="light"] .vmix-panel-divider:hover,
+[data-theme="light"] .vmix-panel-divider.is-dragging {
+  background: var(--om-primary, #0284c7);
+}
+
+/* Interaction guardrails: keep operator controls above decorative layers. */
+.vmix-titlebar,
+.vmix-titlebar__left,
+.vmix-titlebar__center,
+.vmix-titlebar__right,
+.vmix-bottom-bar,
+.vmix-category-bar,
+.vmix-card,
+.vmix-card button,
+.vmix-modal-backdrop > .vmix-modal-window {
+  pointer-events: auto;
+}
+
+.vmix-titlebar,
+.vmix-bottom-bar,
+.vmix-category-bar { position: relative; z-index: 200; }
+.vmix-modal-backdrop { pointer-events: auto; }
+.vmix-modal-backdrop > .vmix-modal-window { z-index: 10001; }
+
 
 

@@ -33,6 +33,7 @@ import { getInputSwitchHistory } from '../state/inputHistory'
 import { IconPlus } from './icons/UntitledIcons'
 import { VMixNotificationContainer, notify } from './VMixNotificationToast'
 import { VMixCloseWarningModal } from './VMixCloseWarningModal'
+import { VMixStatusBar } from './VMixStatusBar'
 import { PanelDivider } from './PanelDivider'
 import { addBibleLoadedListener, loadFullBible } from '@engine/bible'
 
@@ -598,6 +599,9 @@ export function Shell({
       </div>
     </div>
   </div>
+
+      {/* 5. Compact Bottom Telemetry Status Bar */}
+      <VMixStatusBar state={state} engine={engine} />
 
       {/* Dialog Modals */}
       {showRecordingSetup && (

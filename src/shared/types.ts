@@ -181,6 +181,41 @@ export interface TitleShapeLayer {
   stroke?: string
   strokeWidth?: number
   cornerRadius?: number
+  /**
+   * Structured gradient fill. Takes precedence over `fill`, and — unlike a
+   * CSS gradient string — its coordinates are expressed relative to the
+   * layer's rect, so the same template renders identically at any output
+   * resolution. Used by the Bible display templates for the nebula backdrop.
+   */
+  gradient?: {
+    type: 'linear' | 'radial'
+    /** Colour stops in 0..1 order. */
+    stops: Array<{ offset: number; color: string; opacity?: number }>
+    /** Linear only — angle in degrees (0 = left→right, 90 = top→bottom). */
+    angle?: number
+    /** Radial centre, 0..1 relative to the layer rect (default 0.5, 0.5). */
+    cx?: number
+    cy?: number
+    /** Radial radius as a fraction of the layer's larger side. */
+    radius?: number
+  }
+  /**
+   * Procedural star field painted across the layer. Deterministic for a given
+   * `seed`, so it never flickers between frames or between the designer
+   * preview and program output.
+   */
+  starfield?: {
+    seed: number
+    /** Number of stars across the layer. */
+    count: number
+    /** Peak brightness, 0..1. */
+    brightness: number
+    /** Base radius in px at the template's design resolution. */
+    size: number
+    color?: string
+    /** Fraction of stars that get a soft bloom halo. */
+    glowRatio?: number
+  }
 }
 
 export interface TitleTextLayer {
