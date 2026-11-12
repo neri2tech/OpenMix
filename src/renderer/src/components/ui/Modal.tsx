@@ -45,7 +45,7 @@ export function Modal({
   }
 
   return (
-    <div className="uui-modal-backdrop" onClick={onClose}>
+    <div className="uui-modal-backdrop">
       <div
         className={`uui-modal ${className}`}
         style={{ maxWidth: typeof maxWidth === 'number' ? `${maxWidth}px` : maxWidth }}

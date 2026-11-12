@@ -186,6 +186,71 @@ describe('normaliseProject', () => {
     expect(project.output.height).toBeGreaterThanOrEqual(240)
     expect(project.output.fps).toBeGreaterThanOrEqual(1)
   })
+
+  it('seeds five stream channels on a new project', () => {
+    const project = createProject()
+    expect(project.streams).toHaveLength(5)
+    expect(project.streams?.map((c) => c.id)).toEqual([1, 2, 3, 4, 5])
+    expect(project.stream?.overlayMode).toBe('with_overlays')
+    expect(project.stream?.useHardwareEncoder).toBe(true)
+  })
+
+  it('keeps saved multi-channel stream settings on load', () => {
+    const base = createProject()
+    const stored = {
+      ...base,
+      name: 'Sunday Service',
+      streams: base.streams!.map((ch) =>
+        ch.id === 1 ? { ...ch, url: 'rtmp://a.example/live', streamKey: 'key1', enabled: true } : ch
+      ),
+      streamProfiles: [{ name: 'Sunday', channels: base.streams! }],
+      record2: { ...base.record, filenamePrefix: 'Ch2' },
+      fullscreen: { enabled: true, displayId: 2, source: 'program' as const }
+    }
+    const { project, repairs } = normaliseProject(JSON.parse(JSON.stringify(stored)))
+    expect(repairs).toEqual([])
+    expect(project.name).toBe('Sunday Service')
+    expect(project.streams?.[0]?.url).toBe('rtmp://a.example/live')
+    expect(project.streams?.[0]?.streamKey).toBe('key1')
+    expect(project.streamProfiles).toHaveLength(1)
+    expect(project.streamProfiles?.[0]?.name).toBe('Sunday')
+    expect(project.record2?.filenamePrefix).toBe('Ch2')
+    expect(project.fullscreen?.enabled).toBe(true)
+    expect(project.fullscreen?.displayId).toBe(2)
+  })
+
+  it('seeds stream channels from legacy single-channel settings when streams are missing', () => {
+    const base = createProject()
+    const legacy = {
+      ...base,
+      streams: undefined,
+      stream: { ...base.stream, url: 'rtmp://legacy/live', streamKey: 'legacy-key', videoBitrate: 5000 }
+    }
+    const { project } = normaliseProject(legacy)
+    expect(project.streams).toHaveLength(5)
+    expect(project.streams?.[0]?.url).toBe('rtmp://legacy/live')
+    expect(project.streams?.[0]?.streamKey).toBe('legacy-key')
+    expect(project.streams?.[0]?.videoBitrate).toBe(5000)
+    // Other slots keep their service defaults.
+    expect(project.streams?.[1]?.url).toContain('facebook')
+  })
+
+  it('repairs a malformed stream channel instead of dropping the slot', () => {
+    const base = createProject()
+    const stored = {
+      ...base,
+      streams: [
+        { id: 1, url: 42, enabled: 'yes', videoBitrate: -5 },
+        { id: 2, url: 'rtmps://live-api-s.facebook.com:443/rtmp/', enabled: false }
+      ]
+    }
+    const { project } = normaliseProject(stored)
+    expect(project.streams).toHaveLength(5)
+    expect(typeof project.streams?.[0]?.url).toBe('string')
+    expect(project.streams?.[0]?.enabled).toBe(true)
+    expect(project.streams?.[0]?.videoBitrate).toBeGreaterThan(0)
+    expect(project.streams?.[1]?.enabled).toBe(false)
+  })
 })
 
 describe('removeSceneFromProject', () => {

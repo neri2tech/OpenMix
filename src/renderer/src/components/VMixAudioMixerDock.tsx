@@ -9,7 +9,9 @@ import {
   IconVolumeMax,
   IconVolumeMute,
   IconLock,
-  IconUnlock
+  IconUnlock,
+  IconSliders,
+  IconPlus
 } from './icons/UntitledIcons'
 
 export function VMixAudioMixerDock({
@@ -18,6 +20,8 @@ export function VMixAudioMixerDock({
   isOpen,
   onClose,
   onOpen,
+  onOpenSettings,
+  onOpenInputSettings,
   onOpenBusManager,
   width
 }: {
@@ -27,6 +31,8 @@ export function VMixAudioMixerDock({
   isOpen: boolean
   onClose: () => void
   onOpen?: () => void
+  onOpenSettings?: (tab?: string) => void
+  onOpenInputSettings?: (inputId: InputId) => void
   onOpenBusManager?: () => void
   width?: number
 }): React.JSX.Element | null {
@@ -139,23 +145,37 @@ export function VMixAudioMixerDock({
             className="vmix-bus-manager-btn"
             onClick={onOpenBusManager}
             title="Open Audio Bus Manager (vMix 29 Matrix)"
-            style={{
-              background: '#1e293b',
-              border: '1px solid #334155',
-              color: '#eab308',
-              borderRadius: 3,
-              fontSize: 10,
-              fontWeight: 700,
-              padding: '1px 6px',
-              cursor: 'pointer',
-              marginRight: 6
-            }}
           >
             BUSES
           </button>
         )}
         <button className="vmix-close-btn" onClick={onClose} title="Close Mixer">
           <IconClose size={14} />
+        </button>
+      </div>
+
+      <div
+        className="vmix-mixer-plugin-bar"
+        aria-label="Audio plugins"
+      >
+        <button
+          className="vmix-mixer-plugin-btn"
+          onClick={() => onOpenSettings?.('audio')}
+          title="Open safe built-in audio processing: Voice Clean, noise gate, and channel effects"
+        >
+          <IconSliders size={11} />
+          <span>Plugins</span>
+          <span className="vmix-mixer-plugin-status">
+            Voice Clean
+          </span>
+        </button>
+        <button
+          className="vmix-mixer-plugin-add"
+          onClick={() => onOpenSettings?.('audio')}
+          title="Add a managed plugin slot from Audio Settings. Custom code is not executed by OpenMix."
+          aria-label="Add managed audio plugin slot"
+        >
+          <IconPlus size={11} />
         </button>
       </div>
 
@@ -175,7 +195,7 @@ export function VMixAudioMixerDock({
               <button
                 className="vmix-strip-cog"
                 title="Master Audio Settings"
-                onClick={() => dispatch({ type: 'audio/masterMute' })}
+                onClick={() => onOpenSettings?.('audio')}
               >
                 <IconSettings size={11} />
               </button>
@@ -271,10 +291,10 @@ export function VMixAudioMixerDock({
                   </span>
                   <button
                     className="vmix-strip-cog"
-                    onClick={() => dispatch({ type: 'audio/toggleSolo', inputId: channel.inputId })}
-                    title="Solo"
+                    onClick={() => onOpenInputSettings?.(channel.inputId)}
+                    title={`Open settings for ${input?.name ?? channel.inputId}`}
                   >
-                    {channel.solo ? 'S' : <IconSettings size={11} />}
+                    <IconSettings size={11} />
                   </button>
                 </div>
 

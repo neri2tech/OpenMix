@@ -292,15 +292,15 @@ export class Compositor {
    */
   private uploadSources(neededInputIds?: Set<InputId>): void {
     this.stats.failedInputs = []
-    for (const entry of this.registry.entries()) {
-      if (neededInputIds && !neededInputIds.has(entry.inputId)) continue
+    this.registry.forEachSource((entry) => {
+      if (neededInputIds && !neededInputIds.has(entry.inputId)) return
       const texture = this.textureFor(entry.inputId)
       const version = entry.source.version
-      if (this.uploadedVersion.get(entry.inputId) === version) continue
+      if (this.uploadedVersion.get(entry.inputId) === version) return
       if (!entry.source.element) {
         // Failed acquisition: leave the placeholder in place but stop retrying.
         this.uploadedVersion.set(entry.inputId, version)
-        continue
+        return
       }
       this.gl.bindTexture(this.gl.TEXTURE_2D, texture)
       try {
@@ -317,7 +317,7 @@ export class Compositor {
       } catch {
         this.stats.failedInputs.push(entry.inputId)
       }
-    }
+    })
   }
 
   /* --------------------------------------------------------------- drawing */
@@ -349,15 +349,17 @@ export class Compositor {
   }
 
   private drawLayer(program: LayerProgram, layer: Layer): void {
-    const entry = this.registry.entries().find((e) => e.inputId === layer.inputId)
-    if (!entry) return
+    // Look the source up by id instead of scanning a fresh copy of the whole
+    // registry: this runs once per layer per frame per output.
+    const source = this.registry.get(layer.inputId)
+    if (!source) return
 
     const texture = this.textureFor(layer.inputId)
     this.gl.bindTexture(this.gl.TEXTURE_2D, texture)
 
     const boxW = layer.rect.width * this.width
     const boxH = layer.rect.height * this.height
-    const size = naturalSize(entry.source)
+    const size = naturalSize(source)
     const fitted = fitLayerUv(layer.crop, layer.rect, layer.fit, size.width, size.height, boxW, boxH)
 
     const clip = rectToClipSpace(fitted.rect)

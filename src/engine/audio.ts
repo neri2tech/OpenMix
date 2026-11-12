@@ -32,7 +32,9 @@ export function createChannel(inputId: InputId, bus: AudioBus = 'M'): AudioChann
     afv: false,
     pan: 0,
     eq: { low: 0, mid: 0, high: 0 },
-    compressor: { enabled: false, threshold: -24, ratio: 4 }
+    compressor: { enabled: false, threshold: -24, ratio: 4 },
+    noiseGate: { enabled: false, threshold: -42, reduction: 0.82 },
+    plugins: [{ id: 'voice-clean', name: 'Voice Clean', kind: 'voice-clean', enabled: false }]
   }
 }
 

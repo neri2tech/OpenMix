@@ -43,19 +43,15 @@ export function VMixCloseWarningModal({
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(5, 9, 17, 0.78)',
-        backdropFilter: 'blur(6px)',
+        backgroundColor: 'transparent',
+        backdropFilter: 'none',
+        WebkitBackdropFilter: 'none',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 2147483640,
+        pointerEvents: 'none',
         animation: 'vmix-fade-in 0.18s ease-out'
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onCancel()
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && !saving) onCancel()
       }}
       tabIndex={-1}
     >
@@ -67,12 +63,13 @@ export function VMixCloseWarningModal({
           background: '#101827',
           border: '1px solid #334155',
           borderRadius: 10,
-          boxShadow: '0 20px 48px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.06)',
+          boxShadow: '0 10px 30px rgba(0, 0, 0, 0.7), 0 0 0 1px #334155',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
           color: '#f8fafc',
-          fontFamily: 'inherit'
+          fontFamily: 'inherit',
+          pointerEvents: 'auto'
         }}
         onClick={(e) => e.stopPropagation()}
       >

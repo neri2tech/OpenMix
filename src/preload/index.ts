@@ -116,8 +116,8 @@ const api = {
     ipcRenderer.invoke(IPC.streamStart, request),
   streamStartMulti: (channels: StartStreamRequest[]): Promise<OutputResult> =>
     ipcRenderer.invoke(IPC.streamStartMulti, { channels }),
-  streamChunk: (chunk: Uint8Array, channelId?: number): Promise<void> =>
-    ipcRenderer.invoke(IPC.streamChunk, chunk, channelId),
+  streamChunk: (chunk: Uint8Array, feed?: 'program' | 'clean'): Promise<void> =>
+    ipcRenderer.invoke(IPC.streamChunk, chunk, feed),
   streamStop: (channelId?: number): Promise<OutputResult> =>
     ipcRenderer.invoke(IPC.streamStop, channelId),
   streamStopAll: (): Promise<OutputResult> =>

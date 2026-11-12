@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ProjectState } from '@shared/types'
 import type { AppPaths, EncoderInfo } from '@shared/bridge'
 import type { Action } from '../state/reducer'
-import type { Engine } from '../state/useEngine'
+import { useEngineStats, type Engine } from '../state/useEngine'
 import { planRecorder, describeCodec } from '../media/recorder'
 
 /** Output settings: destination, encoders, recording and stream configuration. */
@@ -18,6 +18,7 @@ export function OutputPanel({
   const [encoders, setEncoders] = useState<EncoderInfo | null>(null)
   const [paths, setPaths] = useState<AppPaths | null>(null)
   const [encoderError, setEncoderError] = useState<string | null>(null)
+  const { stats } = useEngineStats(engine)
 
   useEffect(() => {
     void window.openmix
@@ -238,7 +239,7 @@ export function OutputPanel({
 
       <h3>Performance</h3>
       <p className="hint">
-        Compositing {engine.stats.fps.toFixed(1)} fps · {engine.stats.lastFrameMs.toFixed(1)} ms per
+        Compositing {stats.fps.toFixed(1)} fps · {stats.lastFrameMs.toFixed(1)} ms per
         frame · {state.inputs.length} input(s).
       </p>
     </div>

@@ -679,6 +679,65 @@ describe('interface and settings actions', () => {
     expect(state.streams?.find((c) => c.id === 2)?.url).toBe('rtmps://live-api-s.facebook.com:443/rtmp/')
   })
 
+  it('syncs overlay mode, hardware encoder and audio settings from channel 1', () => {
+    let state = createProject()
+    state = reducer(state, {
+      type: 'stream/channelSet',
+      channelId: 1,
+      patch: {
+        overlayMode: 'no_overlays',
+        useHardwareEncoder: false,
+        audioCodec: 'mp3',
+        audioSampleRate: 44100,
+        encoderPreset: 'faster'
+      }
+    })
+    expect(state.stream.overlayMode).toBe('no_overlays')
+    expect(state.stream.useHardwareEncoder).toBe(false)
+    expect(state.stream.audioCodec).toBe('mp3')
+    expect(state.stream.audioSampleRate).toBe(44100)
+    expect(state.stream.encoderPreset).toBe('faster')
+    // Channel 2 overlay override does not move the global default.
+    state = reducer(state, {
+      type: 'stream/channelSet',
+      channelId: 2,
+      patch: { overlayMode: 'with_overlays' }
+    })
+    expect(state.stream.overlayMode).toBe('no_overlays')
+    expect(state.streams?.find((c) => c.id === 2)?.overlayMode).toBe('with_overlays')
+  })
+
+  it('replaces all five channels at once (profile load)', () => {
+    let state = createProject()
+    const next = (state.streams ?? []).map((ch) =>
+      ch.id === 1 ? { ...ch, url: 'rtmp://profile/live', streamKey: 'p' } : ch
+    )
+    state = reducer(state, { type: 'stream/channelsReplace', channels: next })
+    expect(state.streams?.[0]?.url).toBe('rtmp://profile/live')
+    expect(state.stream.url).toBe('rtmp://profile/live')
+    expect(state.stream.streamKey).toBe('p')
+  })
+
+  it('saves and deletes named streaming profiles', () => {
+    let state = createProject()
+    const channels = state.streams ?? []
+    state = reducer(state, { type: 'stream/profileSave', profile: { name: 'Sunday', channels } })
+    expect(state.streamProfiles).toHaveLength(1)
+    expect(state.streamProfiles?.[0]?.name).toBe('Sunday')
+    expect(state.streamProfiles?.[0]?.channels).toHaveLength(5)
+
+    // Saving again with the same name replaces, it does not duplicate.
+    const tweaked = channels.map((c) => (c.id === 1 ? { ...c, videoBitrate: 9000 } : c))
+    state = reducer(state, { type: 'stream/profileSave', profile: { name: 'Sunday', channels: tweaked } })
+    expect(state.streamProfiles).toHaveLength(1)
+    expect(state.streamProfiles?.[0]?.channels[0]?.videoBitrate).toBe(9000)
+
+    state = reducer(state, { type: 'stream/profileSave', profile: { name: 'Midweek', channels } })
+    expect(state.streamProfiles).toHaveLength(2)
+    state = reducer(state, { type: 'stream/profileDelete', name: 'Sunday' })
+    expect(state.streamProfiles?.map((p) => p.name)).toEqual(['Midweek'])
+  })
+
   it('supports dual recording and clean feed overlayMode', () => {
     let state = createProject()
     state = reducer(state, { type: 'record/set', settings: { overlayMode: 'both' } })

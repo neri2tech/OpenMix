@@ -14,6 +14,7 @@ import type { FullscreenSource } from '@shared/types'
 export function FullscreenOutputView(): React.JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null)
+  const hasFeedRef = useRef(false)
   const [hasFeed, setHasFeed] = useState(false)
   const [sourceName, setSourceName] = useState('Program')
   const [showHud, setShowHud] = useState(true)
@@ -79,6 +80,7 @@ export function FullscreenOutputView(): React.JSX.Element {
             if (videoRef.current && trackEvent.streams[0]) {
               videoRef.current.srcObject = trackEvent.streams[0]
               void videoRef.current.play().catch(() => undefined)
+              hasFeedRef.current = true
               setHasFeed(true)
             }
           }
@@ -87,7 +89,8 @@ export function FullscreenOutputView(): React.JSX.Element {
             if (iceEvent.candidate) {
               channel.postMessage({
                 type: 'ice-candidate',
-                candidate: iceEvent.candidate,
+                // RTCIceCandidate itself cannot cross a BroadcastChannel.
+                candidate: iceEvent.candidate.toJSON(),
                 target: 'main'
               })
             }
@@ -118,6 +121,7 @@ export function FullscreenOutputView(): React.JSX.Element {
         requestFeed(data.source)
         triggerHud()
       } else if (data.type === 'close-feed') {
+        hasFeedRef.current = false
         setHasFeed(false)
       }
     }
@@ -132,7 +136,7 @@ export function FullscreenOutputView(): React.JSX.Element {
 
     // Periodic retry if feed hasn't connected yet (e.g. if transmitter was mounting)
     const retryInterval = setInterval(() => {
-      if (!hasFeed) {
+      if (!hasFeedRef.current) {
         // Fallback: check window.opener if available
         if (window.opener && (window.opener as any).__openmixGetProgramCanvas) {
           const getCanvas = (window.opener as any).__openmixGetProgramCanvas
@@ -142,6 +146,7 @@ export function FullscreenOutputView(): React.JSX.Element {
             if (videoRef.current) {
               videoRef.current.srcObject = stream
               void videoRef.current.play().catch(() => undefined)
+              hasFeedRef.current = true
               setHasFeed(true)
               return
             }
@@ -177,7 +182,7 @@ export function FullscreenOutputView(): React.JSX.Element {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('mousemove', handleMouseMove)
     }
-  }, [hasFeed])
+  }, [])
 
   return (
     <div

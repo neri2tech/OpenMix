@@ -22,6 +22,8 @@ interface ChannelNodes {
   eqLow: BiquadFilterNode
   eqMid: BiquadFilterNode
   eqHigh: BiquadFilterNode
+  noiseHighPass: BiquadFilterNode
+  noiseGate: DynamicsCompressorNode
   compressor: DynamicsCompressorNode
   panner?: StereoPannerNode
   source: AudioNode
@@ -138,6 +140,16 @@ export class AudioEngine {
     compressor.threshold.value = -24
     compressor.ratio.value = 4
 
+    // A lightweight, dependency-free voice gate. It is intentionally kept in
+    // WebAudio so it works offline and does not add an AI model to the bundle.
+    const noiseGate = this.context.createDynamicsCompressor()
+    noiseGate.attack.value = 0.003
+    noiseGate.release.value = 0.18
+    const noiseHighPass = this.context.createBiquadFilter()
+    noiseHighPass.type = 'highpass'
+    noiseHighPass.frequency.value = 80
+    noiseHighPass.Q.value = 0.7
+
     let panner: StereoPannerNode | undefined
     if (typeof this.context.createStereoPanner === 'function') {
       try {
@@ -153,7 +165,9 @@ export class AudioEngine {
     analyser.smoothingTimeConstant = 0.6
 
     node.connect(delay)
-    delay.connect(eqLow)
+    delay.connect(noiseHighPass)
+    noiseHighPass.connect(noiseGate)
+    noiseGate.connect(eqLow)
     eqLow.connect(eqMid)
     eqMid.connect(eqHigh)
     eqHigh.connect(compressor)
@@ -174,6 +188,8 @@ export class AudioEngine {
       eqLow,
       eqMid,
       eqHigh,
+      noiseHighPass,
+      noiseGate,
       compressor,
       panner,
       source: node,
@@ -232,6 +248,8 @@ export class AudioEngine {
       nodes.eqLow.disconnect()
       nodes.eqMid.disconnect()
       nodes.eqHigh.disconnect()
+      nodes.noiseHighPass.disconnect()
+      nodes.noiseGate.disconnect()
       nodes.compressor.disconnect()
       nodes.panner?.disconnect()
       nodes.gain.disconnect()
@@ -271,6 +289,12 @@ export class AudioEngine {
           nodes.compressor.ratio.setValueAtTime(channel.compressor.ratio ?? 4, this.context.currentTime)
         }
       }
+      const gateEnabled = Boolean(channel?.noiseGate?.enabled || channel?.plugins?.some((plugin) => plugin.enabled && (plugin.kind === 'voice-clean' || plugin.kind === 'noise-gate')))
+      const gateThreshold = channel?.noiseGate?.threshold ?? -42
+      const gateReduction = Math.max(1, Math.min(20, 1 + (channel?.noiseGate?.reduction ?? 0.82) * 19))
+      nodes.noiseGate.threshold.setValueAtTime(gateEnabled ? gateThreshold : 0, this.context.currentTime)
+      nodes.noiseGate.ratio.setValueAtTime(gateEnabled ? gateReduction : 1, this.context.currentTime)
+      nodes.noiseHighPass.frequency.setValueAtTime(gateEnabled ? 80 : 20, this.context.currentTime)
       if (nodes.panner && channel?.pan !== undefined) {
         setSmooth(nodes.panner.pan, Math.max(-1, Math.min(1, channel.pan)), this.context)
       }

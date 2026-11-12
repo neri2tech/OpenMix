@@ -2,6 +2,7 @@ import type { InputKind, InputSource } from '@shared/types'
 
 export interface RecentInputItem {
   id: string
+  inputId?: string
   name: string
   kind: InputKind
   source: InputSource
@@ -10,7 +11,8 @@ export interface RecentInputItem {
 
 const RECENT_INPUTS_KEY = 'openmix_recent_inputs_v1'
 const INPUT_SWITCH_HISTORY_KEY = 'openmix_input_switch_history_v1'
-const MAX_RECENT_ITEMS = 20
+export const MAX_RECENT_ITEMS = 20
+export const MAX_INPUT_SWITCH_HISTORY = 3
 
 function safeGetItem(key: string): string | null {
   try {
@@ -62,6 +64,27 @@ export function addRecentInput(input: { name: string; kind: InputKind; source: I
 
   const updated = [newItem, ...filtered].slice(0, MAX_RECENT_ITEMS)
   safeSetItem(RECENT_INPUTS_KEY, JSON.stringify(updated))
+}
+
+export function recordInputUsage(input: { id: string; name: string; kind: InputKind; source: InputSource }): void {
+  if (!input.id) return
+  const current = getRecentInputs()
+  const item: RecentInputItem = {
+    id: `usage_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    inputId: input.id,
+    name: input.name,
+    kind: input.kind,
+    source: input.source,
+    addedAt: Date.now()
+  }
+  safeSetItem(RECENT_INPUTS_KEY, JSON.stringify([item, ...current].slice(0, MAX_RECENT_ITEMS)))
+}
+
+export function getInputUsageHistory(inputId: string, limit = 3): RecentInputItem[] {
+  return getRecentInputs()
+    .filter((item) => item.inputId === inputId)
+    .sort((a, b) => b.addedAt - a.addedAt)
+    .slice(0, Math.max(0, limit))
 }
 
 /** Clear all stored recent inputs. */

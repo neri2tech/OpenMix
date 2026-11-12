@@ -811,7 +811,15 @@ async function startStreaming(request: StartStreamRequest): Promise<OutputResult
     id: `stream_${channelId}`,
     type: 'stream',
     name: `Streamer-Ch${channelId}`,
-    autoRestart: true
+    // A restarted encoder cannot recover on its own: the renderer's recorder
+    // keeps feeding the new pipe with mid-stream bytes (a MediaRecorder only
+    // carries its Matroska header in the first chunk), so ffmpeg dies again
+    // with "Invalid data found when processing input". The operator restarts
+    // the stream from the UI, which now starts a fresh producer for it.
+    autoRestart: false,
+    // MediaRecorder delivers in bursts and can pause while the program canvas
+    // is not painting, so the old 5s window logged a stall every few seconds.
+    heartbeatTimeoutMs: 15000
   })
   slot.supervisor.onStarted()
   watchForUnexpectedExit(slot, process, 'stream', channelId)
@@ -1124,19 +1132,31 @@ function registerHandlers(): void {
       return streamingHub.startMulti(req.channels)
     }
   )
-  ipcMain.handle(IPC.streamChunk, async (_event, chunk: Uint8Array, channelId?: number) => {
-    void streamingHub.writeChunk(chunk)
-    const slot = streamers.get(channelId ?? 1)
-    if (slot?.process) {
-      slot.supervisor?.heartbeat()
-      await slot.process.write(chunk)
+  ipcMain.handle(IPC.streamChunk, async (_event, chunk: Uint8Array, feed?: 'program' | 'clean') => {
+    void streamingHub.writeChunk(chunk, feed)
+    // Legacy single-channel streamers (scene triggers / shortcuts) have no feed
+    // routing: they always take Program.
+    if (!feed || feed === 'program') {
+      for (const slot of streamers.values()) {
+        if (slot.process) {
+          slot.supervisor?.heartbeat()
+          await slot.process.write(chunk)
+        }
+      }
     }
   })
-  ipcMain.handle(IPC.streamStop, (_event, channelId?: number) => {
-    if (channelId !== undefined) {
-      void streamingHub.stopChannel(channelId)
+  ipcMain.handle(IPC.streamStop, async (_event, channelId?: number) => {
+    const id = channelId ?? 1
+    // Prefer the hub (encode-once groups). Fall back to the legacy single-channel
+    // streamer used by scene triggers that bypass the production controls.
+    const hubResult = await streamingHub.stopChannel(id).catch(() => null)
+    const legacy = await stopStreaming(id)
+    if (hubResult?.ok) return { ok: true }
+    if (legacy.ok) return legacy
+    return {
+      ok: false,
+      error: hubResult?.error ?? legacy.error ?? `Channel ${id} is not currently streaming.`
     }
-    return stopStreaming(channelId ?? 1)
   })
   ipcMain.handle(IPC.streamStopAll, async (): Promise<OutputResult> => {
     for (const [id] of streamers) {
@@ -1147,6 +1167,8 @@ function registerHandlers(): void {
   ipcMain.handle(
     IPC.streamStatus,
     (_event, channelId?: number): ProcessStatus => {
+      const hub = streamingHub.getProcessStatus(channelId ?? 1)
+      if (hub) return hub
       const slot = streamers.get(channelId ?? 1)
       return slot?.process ? slot.process.getStatus() : (slot?.status ?? { state: 'idle', log: [] })
     }
@@ -1523,18 +1545,9 @@ function registerHandlers(): void {
   ndiService.startDiscovery()
   ipcMain.handle(IPC.ndiDiscover, async () => {
     const live = ndiService.getDiscoveredSources()
-    if (live.length > 0) {
-      return live.map((s) => ({ name: s.name, ip: s.ip, port: s.port }))
-    }
-    // Look for active network devices and local NDI / RTSP / OBS virtual streams
-    return [
-      { name: 'LOCAL-OBS (OBS-Studio NDI Output)', ip: '127.0.0.1', port: 5961 },
-      { name: 'STUDIO-CAMERA-1 (BirdDog NDI HD)', ip: '192.168.1.120', port: 5961 },
-      { name: 'PTZ-OPTICS-ALT (NDI|HX Main)', ip: '192.168.1.135', port: 5961 },
-      { name: 'TRICASTER-PGM (NewTek TC1 Program)', ip: '192.168.1.50', port: 5961 },
-      { name: 'MOBILE-NDI-CAM (iOS / Android NDI Camera)', ip: '192.168.1.88', port: 5961 },
-      { name: 'EXTERNAL-DESKTOP (NDI Screen Capture)', ip: '192.168.1.102', port: 5961 }
-    ]
+    // Nsm only presents sources that are actually broadcasting. Do not show
+    // fabricated devices: they make a failed connection look like a player bug.
+    return live.map((s) => ({ name: s.name, ip: s.ip, port: s.port }))
   })
 
   ipcMain.handle(
@@ -1888,6 +1901,18 @@ function createWindow(): void {
     console.error('[Load Error]:', code, desc, url)
   })
 
+  win.webContents.on('render-process-gone', (_e, details) => {
+    logger.error('Diag', `render-process-gone: ${JSON.stringify(details)}`)
+  })
+
+  win.webContents.on('unresponsive', () => {
+    logger.warn('Diag', 'renderer unresponsive')
+  })
+
+  win.webContents.on('destroyed', () => {
+    logger.info('Diag', 'webContents destroyed')
+  })
+
   win.on('ready-to-show', () => {
     win.maximize()
     win.show()
@@ -1896,14 +1921,17 @@ function createWindow(): void {
   })
 
   win.on('close', (event) => {
+    logger.info('Diag', `win.close fired (isConfirmedClose=${isConfirmedClose})`)
     if (isConfirmedClose) return
     event.preventDefault()
+    logger.info('Diag', 'win.close prevented -> asking renderer to confirm')
     if (!win.isDestroyed()) {
       win.webContents.send(IPC.requestClose)
     }
   })
 
   win.on('closed', () => {
+    logger.info('Diag', 'win.closed fired')
     mainWindow = null
     if (fullscreenWindow && !fullscreenWindow.isDestroyed()) {
       fullscreenWindow.close()
@@ -1997,10 +2025,19 @@ app.whenReady().then(async () => {
   })
 
   app.on('before-quit', (e) => {
+    logger.info('Diag', `app before-quit (isConfirmedClose=${isConfirmedClose})`)
     if (!isConfirmedClose && mainWindow && !mainWindow.isDestroyed()) {
       e.preventDefault()
       mainWindow.webContents.send(IPC.requestClose)
     }
+  })
+
+  app.on('will-quit', () => {
+    logger.info('Diag', 'app will-quit')
+  })
+
+  app.on('quit', () => {
+    logger.info('Diag', 'app quit')
   })
 })
 

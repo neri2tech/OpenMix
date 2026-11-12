@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { InputDefinition, ProjectState, Scene } from '@shared/types'
 import { resolveCategories, matchesCategory } from '@shared/categories'
-import type { Engine } from '../state/useEngine'
+import { useEngineMedia, type Engine } from '../state/useEngine'
 import { useStore } from '../state/store'
 import { VMixTopBar } from './VMixTopBar'
 import { VMixMonitors } from './VMixMonitors'
@@ -33,8 +33,7 @@ import { getInputSwitchHistory } from '../state/inputHistory'
 import { IconPlus } from './icons/UntitledIcons'
 import { VMixNotificationContainer, notify } from './VMixNotificationToast'
 import { VMixCloseWarningModal } from './VMixCloseWarningModal'
-import { VMixStatusBar } from './VMixStatusBar'
-import { OpenMixSidebar, type SidebarNavId } from './OpenMixSidebar'
+import { OpenMixSidebar } from './OpenMixSidebar'
 import { PanelDivider } from './PanelDivider'
 import { addBibleLoadedListener, loadFullBible } from '@engine/bible'
 
@@ -73,10 +72,15 @@ export function Shell({
   dispatch: React.Dispatch<import('../state/reducer').Action>
 }): React.JSX.Element {
   const { repairs, dismissRepairs, currentPreset, isProjectDirty, markClean } = useStore()
+  // Source failures arrive on the engine's media channel. Subscribing here
+  // keeps the failure badges on the input cards in step with acquisition
+  // errors without re-rendering the whole shell on every telemetry tick.
+  const { failures } = useEngineMedia(engine)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState('output')
   const [showAddInput, setShowAddInput] = useState(false)
+  const [addInputCategory, setAddInputCategory] = useState<string | undefined>(undefined)
   const [activeSettingsInputId, setActiveSettingsInputId] = useState<string | null>(null)
   const [audioMixerOpen, setAudioMixerOpen] = useState(true)
   const [activeCategory, setActiveCategory] = useState('all')
@@ -136,6 +140,25 @@ export function Shell({
       }
     }
     return 260
+  })
+
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('openmix_panel_sidebar_width')
+      if (saved) {
+        const val = parseInt(saved, 10)
+        if (!isNaN(val) && val >= 50 && val <= 320) return val
+      }
+    }
+    return 68
+  })
+
+  const [sidebarVisible, setSidebarVisible] = useState<boolean>(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('openmix_panel_sidebar_visible')
+      if (saved !== null) return saved === 'true'
+    }
+    return true
   })
 
   const [streamControls, setStreamControls] = useState<{
@@ -210,8 +233,92 @@ export function Shell({
     toggleShortcuts: () => setShowShortcuts((v) => !v)
   })
 
+  const handleOpenAddInput = (category?: string): void => {
+    setAddInputCategory(category)
+    setShowAddInput(true)
+  }
+
+  // WebRTC Loopback Transmitter for Fullscreen Output Window
+  useEffect(() => {
+    // Direct synchronous canvas getter for same-process fallback
+    ;(window as unknown as { __openmixGetProgramCanvas?: (src: string) => HTMLCanvasElement | null }).__openmixGetProgramCanvas = (
+      src: string
+    ) => {
+      if (src === 'preview') return engine.getPreviewCanvas()
+      if (src === 'clean') return engine.getCleanCanvas()
+      return engine.getProgramCanvas()
+    }
+
+    const channel = new BroadcastChannel('openmix-fullscreen-output')
+    let peerConn: RTCPeerConnection | null = null
+
+    channel.onmessage = async (e: MessageEvent) => {
+      const data = e.data
+      if (data?.type === 'request-feed') {
+        const src = data.source || state.fullscreen?.source || 'program'
+        let canvas: HTMLCanvasElement | null = null
+        if (src === 'preview') canvas = engine.getPreviewCanvas()
+        else if (src === 'clean') canvas = engine.getCleanCanvas()
+        else canvas = engine.getProgramCanvas()
+
+        if (!canvas) return
+
+        try {
+          if (peerConn) {
+            peerConn.close()
+            peerConn = null
+          }
+          const stream = canvas.captureStream(60)
+          const pc = new RTCPeerConnection({ iceServers: [] })
+          peerConn = pc
+
+          stream.getTracks().forEach((track) => pc.addTrack(track, stream))
+
+          pc.onicecandidate = (evt) => {
+            if (evt.candidate) {
+              channel.postMessage({
+                type: 'ice-candidate',
+                // BroadcastChannel uses structured cloning; RTCIceCandidate
+                // instances are not cloneable in Chromium/Electron.
+                candidate: evt.candidate.toJSON(),
+                target: 'fullscreen'
+              })
+            }
+          }
+
+          const offer = await pc.createOffer()
+          await pc.setLocalDescription(offer)
+          channel.postMessage({ type: 'offer', offer: pc.localDescription, source: src })
+        } catch (err) {
+          console.warn('[FullscreenTx] Failed to create WebRTC loopback offer:', err)
+        }
+      } else if (data?.type === 'answer' && peerConn) {
+        try {
+          await peerConn.setRemoteDescription(new RTCSessionDescription(data.answer))
+        } catch (err) {
+          console.warn('[FullscreenTx] Remote description error:', err)
+        }
+      } else if (data?.type === 'ice-candidate' && data.target === 'main' && peerConn) {
+        try {
+          await peerConn.addIceCandidate(new RTCIceCandidate(data.candidate))
+        } catch {
+          // Ignore candidate race
+        }
+      }
+    }
+
+    return () => {
+      delete (window as unknown as { __openmixGetProgramCanvas?: unknown }).__openmixGetProgramCanvas
+      if (peerConn) {
+        peerConn.close()
+        peerConn = null
+      }
+      channel.close()
+    }
+  }, [engine, state.fullscreen?.source])
+
   // Execute configured triggers whenever scenes/inputs transition or activate
-  useSceneTriggers(state, dispatch)
+  useSceneTriggers(state, dispatch, streamControls ?? undefined)
 
   // Resolve all categories (defaults + customs)
   const categories = useMemo(
@@ -393,21 +500,64 @@ export function Shell({
 
       {/* 2. Main Broadcast Body: Left Sidebar + Resizable Workspace */}
       <div className="vmix-app-body">
-        <OpenMixSidebar
-          activeTab="studio"
-          onSelectTab={(tab: SidebarNavId) => {
-            if (tab === 'studio') {
-              setActiveCategory('all')
-            }
-          }}
-          onOpenAddInput={() => setShowAddInput(true)}
-          onOpenAudioMixer={() => setAudioMixerOpen((v) => !v)}
-          onOpenGraphics={() => setShowGtDesigner(true)}
-          onOpenMedia={() => setShowAddInput(true)}
-          onOpenPlaylists={() => setShowPlayList(true)}
-          onOpenSettings={() => handleOpenSettings('output')}
-          onOpenHelp={() => setShowShortcuts(true)}
-        />
+        {sidebarVisible ? (
+          <>
+            <OpenMixSidebar
+              state={state}
+              dispatch={dispatch}
+              width={sidebarWidth}
+              visible={sidebarVisible}
+              onToggleVisible={() => {
+                setSidebarVisible(false)
+                try {
+                  localStorage.setItem('openmix_panel_sidebar_visible', 'false')
+                } catch {}
+              }}
+              onOpenAddInput={handleOpenAddInput}
+              onOpenInputSettings={(id) => setActiveSettingsInputId(id)}
+              onOpenAudioMixer={() => setAudioMixerOpen((v) => !v)}
+              onOpenGraphics={() => setShowGtDesigner(true)}
+              onOpenMedia={() => handleOpenAddInput('video')}
+              onOpenPlaylists={() => setShowPlayList(true)}
+              onOpenSettings={(tab) => handleOpenSettings(tab || 'output')}
+              onOpenHelp={() => setShowShortcuts(true)}
+            />
+            <PanelDivider
+              direction="vertical"
+              title="Drag left or right to resize Left Sidebar (Double-click to reset)"
+              onDelta={(dx) => {
+                setSidebarWidth((prev) => {
+                  const next = Math.min(320, Math.max(50, prev + dx))
+                  try {
+                    localStorage.setItem('openmix_panel_sidebar_width', String(Math.round(next)))
+                  } catch {}
+                  return next
+                })
+              }}
+              onReset={() => {
+                setSidebarWidth(68)
+                try {
+                  localStorage.removeItem('openmix_panel_sidebar_width')
+                } catch {}
+              }}
+            />
+          </>
+        ) : (
+          <button
+            type="button"
+            className="om-sidebar-restore-btn"
+            onClick={() => {
+              setSidebarVisible(true)
+              try {
+                localStorage.setItem('openmix_panel_sidebar_visible', 'true')
+              } catch {}
+            }}
+            title="Show Left Navigation Panel"
+            aria-label="Show Left Navigation Panel"
+          >
+            »
+          </button>
+        )}
 
         <div className="vmix-main-workspace" ref={workspaceRef}>
           {/* Top: OpenMix Dual Monitors, Center Transition Column & Stream/Record Dock */}
@@ -462,48 +612,32 @@ export function Shell({
           }}
         />
 
-        {/* Bottom Section: Bottom Bar (relocated below preview monitors) + Category Bar (tabs) + Inputs Grid + Docked Audio Mixer */}
+        {/* Bottom Section: Category Bar (tabs) + Inputs Grid + Docked Audio Mixer + Relocated Bottom Action Bar */}
         <div
           className="vmix-workspace-bottom-section"
           style={{
             flex: `${(1 - topRatio) * 100} 1 0%`
           }}
         >
-          {/* Action & Status Bar positioned below preview windows, just above the tabs */}
-          <VMixBottomBar
-            state={state}
-            engine={engine}
-            onOpenAddInput={() => setShowAddInput(true)}
-            onOpenSettings={handleOpenSettings}
-            onOpenOverlaySettings={() => handleOpenSettings('overlays')}
-            onOpenRecordingSetup={() => setShowRecordingSetup(true)}
-            onOpenStreamingSettings={() => setShowStreamingSettings(true)}
-            onOpenMultiCorderSetup={() => setShowMultiCorder(true)}
-            onOpenPlayList={() => setShowPlayList(true)}
-            onOpenAudioBusManager={() => setShowAudioBusManager(true)}
-            onRegisterStreamControls={setStreamControls}
-            onRegisterRecordControls={setRecordControls}
-          />
-
-          {/* 3. vMix Category Bar */}
+          {/* 3. vMix Category Bar directly below preview monitors */}
           <VMixCategoryBar
-        activeCategory={activeCategory}
-        onSelectCategory={setActiveCategory}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        audioMixerOpen={audioMixerOpen}
-        onToggleAudioMixer={() => setAudioMixerOpen((v) => !v)}
-        customCategories={state.customCategories}
-        onOpenCategoryManager={() => {
-          setSelectedCategoryToEdit(null)
-          setShowCategoryManager(true)
-        }}
-        onEditCategory={(id) => {
-          setSelectedCategoryToEdit(id)
-          setShowCategoryManager(true)
-        }}
-        dispatch={dispatch}
-      />
+            activeCategory={activeCategory}
+            onSelectCategory={setActiveCategory}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            audioMixerOpen={audioMixerOpen}
+            onToggleAudioMixer={() => setAudioMixerOpen((v) => !v)}
+            customCategories={state.customCategories}
+            onOpenCategoryManager={() => {
+              setSelectedCategoryToEdit(null)
+              setShowCategoryManager(true)
+            }}
+            onEditCategory={(id) => {
+              setSelectedCategoryToEdit(id)
+              setShowCategoryManager(true)
+            }}
+            dispatch={dispatch}
+          />
 
       {/* 4. Bottom Area: Input Cards Grid + Docked Audio Mixer */}
       <div className="vmix-workspace-bottom">
@@ -549,7 +683,7 @@ export function Shell({
                   </p>
                   <button
                     className="vmix-dialog-btn vmix-dialog-btn--ok"
-                    onClick={() => setShowAddInput(true)}
+                    onClick={() => handleOpenAddInput()}
                   >
                     <IconPlus size={12} style={{ marginRight: 4 }} /> Add Input
                   </button>
@@ -588,7 +722,7 @@ export function Shell({
                   engine={engine}
                   isProgram={isProgram}
                   isPreview={isPreview}
-                  failure={engine.failures.get(input.id)}
+                  failure={failures.get(input.id)}
                   onOpenSettings={(id) => setActiveSettingsInputId(id)}
                   onOpenTitleEditor={(id) => setActiveTitleEditorInputId(id)}
                   onOpenSlideShowSettings={(id) => setActiveSlideShowInputId(id)}
@@ -635,15 +769,30 @@ export function Shell({
           width={mixerWidth}
           onClose={() => setAudioMixerOpen(false)}
           onOpen={() => setAudioMixerOpen(true)}
+          onOpenSettings={handleOpenSettings}
+          onOpenInputSettings={(id) => setActiveSettingsInputId(id)}
           onOpenBusManager={() => setShowAudioBusManager(true)}
         />
       </div>
+
+      {/* Action Bar (Add Input, Record, Stream, etc.) positioned at the bottom above analytics */}
+      <VMixBottomBar
+        state={state}
+        engine={engine}
+        onOpenAddInput={() => handleOpenAddInput()}
+        onOpenSettings={handleOpenSettings}
+        onOpenOverlaySettings={() => handleOpenSettings('overlays')}
+        onOpenRecordingSetup={() => setShowRecordingSetup(true)}
+        onOpenStreamingSettings={() => setShowStreamingSettings(true)}
+        onOpenMultiCorderSetup={() => setShowMultiCorder(true)}
+        onOpenPlayList={() => setShowPlayList(true)}
+        onOpenAudioBusManager={() => setShowAudioBusManager(true)}
+        onRegisterStreamControls={setStreamControls}
+        onRegisterRecordControls={setRecordControls}
+      />
     </div>
   </div>
 </div>
-
-      {/* 5. Compact Bottom Telemetry Status Bar */}
-      <VMixStatusBar state={state} engine={engine} />
 
       {/* Dialog Modals */}
       {showRecordingSetup && (
@@ -686,9 +835,14 @@ export function Shell({
           state={state}
           dispatch={dispatch}
           engine={engine}
-          onClose={() => setShowAddInput(false)}
+          initialCategory={addInputCategory}
+          onClose={() => {
+            setShowAddInput(false)
+            setAddInputCategory(undefined)
+          }}
           onOpenGtDesigner={() => {
             setShowAddInput(false)
+            setAddInputCategory(undefined)
             setShowGtDesigner(true)
           }}
         />
@@ -815,11 +969,14 @@ export function Shell({
           minHeight={360}
           onClose={() => setShowMultiview(false)}
           storageKey="openmix_modal_multiview"
+          className="vmix-modal-window--multiview"
         >
           <VMixMultiviewWindow
             state={state}
+            engine={engine}
             dispatch={dispatch}
             onClose={() => setShowMultiview(false)}
+            onOpenShortcuts={() => setShowShortcuts(true)}
             isPopup
             isRecording={recordControls?.isRecording}
             isStreaming={streamControls?.isStreaming}

@@ -2,13 +2,20 @@ import { useEffect, useRef } from 'react'
 import type { Action } from './reducer'
 import type { ProjectState, SceneTrigger, TransitionKind } from '@shared/types'
 
+export interface SceneTriggerStreamControls {
+  start: (channelId?: number) => Promise<void>
+  stop: (channelId?: number) => Promise<void>
+  isStreaming: boolean
+}
+
 /**
  * Executes a single scene trigger action.
  */
 export function executeSceneTrigger(
   trigger: SceneTrigger,
   state: ProjectState,
-  dispatch: React.Dispatch<Action>
+  dispatch: React.Dispatch<Action>,
+  streamControls?: SceneTriggerStreamControls
 ): void {
   if (trigger.enabled === false) return
 
@@ -115,20 +122,51 @@ export function executeSceneTrigger(
     }
 
     case 'startStream': {
+      // Prefer the registered production controls so the trigger uses the same
+      // capture path (Program with overlays, or Clean) and the same channel
+      // settings as the Stream button.
+      if (streamControls?.start) {
+        void streamControls.start()
+        break
+      }
       if (window.openmix?.streamStart) {
+        const ch1 = state.streams?.find((c) => c.id === 1)
+        const settings = ch1
+          ? {
+              url: ch1.url,
+              streamKey: ch1.streamKey,
+              videoBitrate: ch1.videoBitrate,
+              audioBitrate: ch1.audioBitrate,
+              width: ch1.width,
+              height: ch1.height,
+              fps: ch1.fps,
+              videoCodec: ch1.videoCodec,
+              encoderPreset: ch1.encoderPreset,
+              keyframeIntervalSec: ch1.keyframeIntervalSec,
+              audioCodec: ch1.audioCodec,
+              audioSampleRate: ch1.audioSampleRate,
+              useHardwareEncoder: ch1.useHardwareEncoder ?? true,
+              profile: ch1.profile
+            }
+          : state.stream
         void window.openmix.streamStart({
-          url: state.stream.url,
-          streamKey: state.stream.streamKey,
+          url: settings.url,
+          streamKey: settings.streamKey,
           videoIsH264: true,
           encoder: 'libx264',
-          videoBitrateKbps: state.stream.videoBitrate,
-          audioBitrateKbps: state.stream.audioBitrate
+          videoBitrateKbps: settings.videoBitrate,
+          audioBitrateKbps: settings.audioBitrate,
+          useHardwareEncoder: settings.useHardwareEncoder
         })
       }
       break
     }
 
     case 'stopStream': {
+      if (streamControls?.stop) {
+        void streamControls.stop()
+        break
+      }
       window.openmix?.streamStop?.()
       break
     }
@@ -157,10 +195,20 @@ export function executeSceneTrigger(
 /**
  * Hook that monitors scene and input activations and fires configured automated triggers.
  */
-export function useSceneTriggers(state: ProjectState, dispatch: React.Dispatch<Action>): void {
+export function useSceneTriggers(
+  state: ProjectState,
+  dispatch: React.Dispatch<Action>,
+  streamControls?: SceneTriggerStreamControls
+): void {
   const prevProgramIdRef = useRef<string | null>(null)
   const prevPreviewIdRef = useRef<string | null>(null)
   const timeoutsRef = useRef<number[]>([])
+  const streamControlsRef = useRef<SceneTriggerStreamControls | undefined>(streamControls)
+  streamControlsRef.current = streamControls
+
+  const fire = (trigger: SceneTrigger): void => {
+    executeSceneTrigger(trigger, state, dispatch, streamControlsRef.current)
+  }
 
   const clearPendingTimeouts = (): void => {
     timeoutsRef.current.forEach((t) => window.clearTimeout(t))
@@ -190,11 +238,11 @@ export function useSceneTriggers(state: ProjectState, dispatch: React.Dispatch<A
     for (const trigger of outgoingTriggers) {
       if (trigger.delayMs > 0) {
         const timer = window.setTimeout(() => {
-          executeSceneTrigger(trigger, state, dispatch)
+          fire(trigger)
         }, trigger.delayMs)
         timeoutsRef.current.push(timer)
       } else {
-        executeSceneTrigger(trigger, state, dispatch)
+        fire(trigger)
       }
     }
 
@@ -210,11 +258,11 @@ export function useSceneTriggers(state: ProjectState, dispatch: React.Dispatch<A
     for (const trigger of incomingTriggers) {
       if (trigger.delayMs > 0) {
         const timer = window.setTimeout(() => {
-          executeSceneTrigger(trigger, state, dispatch)
+          fire(trigger)
         }, trigger.delayMs)
         timeoutsRef.current.push(timer)
       } else {
-        executeSceneTrigger(trigger, state, dispatch)
+        fire(trigger)
       }
     }
   }, [state.switcher.programSceneId, state.inputs, state.scenes, dispatch])
@@ -240,11 +288,11 @@ export function useSceneTriggers(state: ProjectState, dispatch: React.Dispatch<A
     for (const trigger of previewTriggers) {
       if (trigger.delayMs > 0) {
         const timer = window.setTimeout(() => {
-          executeSceneTrigger(trigger, state, dispatch)
+          fire(trigger)
         }, trigger.delayMs)
         timeoutsRef.current.push(timer)
       } else {
-        executeSceneTrigger(trigger, state, dispatch)
+        fire(trigger)
       }
     }
   }, [state.switcher.previewSceneId, state.inputs, state.scenes, dispatch])

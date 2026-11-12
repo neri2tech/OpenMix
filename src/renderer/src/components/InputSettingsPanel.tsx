@@ -1,6 +1,6 @@
 import type { ProjectState } from '@shared/types'
 import type { Action } from '../state/reducer'
-import type { Engine } from '../state/useEngine'
+import { useEngineMedia, type Engine } from '../state/useEngine'
 
 /** Per-input settings: identity, source details and diagnostics. */
 export function InputSettingsPanel({
@@ -16,13 +16,14 @@ export function InputSettingsPanel({
   selectedInputId: string | null
   onSelectInput: (inputId: string | null) => void
 }): React.JSX.Element {
+  const { failures } = useEngineMedia(engine)
   const input = state.inputs.find((i) => i.id === selectedInputId) ?? state.inputs[0]
 
   if (!input) {
     return <p className="hint">No inputs yet. Add one from the input row.</p>
   }
 
-  const failure = engine.failures.get(input.id)
+  const failure = failures.get(input.id)
   const scenesUsing = state.scenes.filter((scene) =>
     scene.layers.some((layer) => layer.inputId === input.id)
   )

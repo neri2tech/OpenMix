@@ -117,9 +117,20 @@ export function ensureMockBridge(): void {
     recordStatus: async (): Promise<ProcessStatus> => ({ state: 'idle', log: [] }),
 
     streamStart: async (): Promise<OutputResult> => ({ ok: true }),
+    streamStartMulti: async (): Promise<OutputResult> => ({ ok: true }),
     streamChunk: async (): Promise<void> => undefined,
     streamStop: async (): Promise<OutputResult> => ({ ok: true }),
+    streamStopAll: async (): Promise<OutputResult> => ({ ok: true }),
     streamStatus: async (): Promise<ProcessStatus> => ({ state: 'idle', log: [] }),
+    streamAllStatus: async (): Promise<never[]> => [],
+    estimateStreamingBandwidth: async () => ({
+      totalVideoBitrateKbps: 0,
+      totalAudioBitrateKbps: 0,
+      totalBitrateKbps: 0,
+      totalBitrateMbps: 0,
+      recommendedUploadMbps: 0,
+      status: 'safe' as const
+    }),
 
     saveSnapshot: async (): Promise<OutputResult> => ({ ok: true, path: 'snapshot.png' }),
 

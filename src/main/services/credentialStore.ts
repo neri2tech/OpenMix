@@ -114,6 +114,19 @@ export class CredentialStore {
       })
     }
 
+    // Encrypt keys inside saved streaming profiles
+    if (copy.streamProfiles && Array.isArray(copy.streamProfiles)) {
+      copy.streamProfiles = copy.streamProfiles.map((profile) => ({
+        ...profile,
+        channels: profile.channels.map((ch: StreamChannelConfig) => {
+          if (ch.streamKey) {
+            return { ...ch, streamKey: this.encrypt(ch.streamKey) }
+          }
+          return ch
+        })
+      }))
+    }
+
     return copy
   }
 
@@ -138,6 +151,19 @@ export class CredentialStore {
       })
     }
 
+    // Decrypt keys inside saved streaming profiles
+    if (copy.streamProfiles && Array.isArray(copy.streamProfiles)) {
+      copy.streamProfiles = copy.streamProfiles.map((profile) => ({
+        ...profile,
+        channels: profile.channels.map((ch: StreamChannelConfig) => {
+          if (ch.streamKey) {
+            return { ...ch, streamKey: this.decrypt(ch.streamKey) }
+          }
+          return ch
+        })
+      }))
+    }
+
     return copy
   }
 
@@ -156,6 +182,16 @@ export class CredentialStore {
       copy.streams = copy.streams.map((ch: StreamChannelConfig) => ({
         ...ch,
         streamKey: ''
+      }))
+    }
+
+    if (copy.streamProfiles && Array.isArray(copy.streamProfiles)) {
+      copy.streamProfiles = copy.streamProfiles.map((profile) => ({
+        ...profile,
+        channels: profile.channels.map((ch: StreamChannelConfig) => ({
+          ...ch,
+          streamKey: ''
+        }))
       }))
     }
 

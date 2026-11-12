@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import type { ProjectState, TransitionKind } from '@shared/types'
+import type { ProjectState, TransitionKind, FullscreenDisplay, FullscreenSettings } from '@shared/types'
+import { OVERLAY_CHANNELS } from '@shared/types'
 import { formatChord } from '@engine/shortcuts'
 import { formatTransitionLabel } from '@engine/transitions'
 import { levelToMeter } from '@engine/audio'
 import type { Action } from '../state/reducer'
-import type { Engine } from '../state/useEngine'
+import { useEngineMedia, type Engine } from '../state/useEngine'
 import {
   IconPalette,
   IconVolumeMax,
@@ -12,7 +13,9 @@ import {
   IconCut,
   IconCamera,
   IconLayers,
-  IconMaximize
+  IconMaximize,
+  IconPlay,
+  IconPause
 } from './icons/UntitledIcons'
 import { VMixScopeOverlay, type ScopeMode } from './VMixScopeOverlay'
 import { PanelDivider } from './PanelDivider'
@@ -80,11 +83,140 @@ function useSlotMonitorSize(targetAspect: number, headerHeight = 24) {
   return [ref, size] as const
 }
 
+interface MonitorTransportProps {
+  inputId?: string
+  inputName: string
+  inputPaused?: boolean
+  engine: Engine
+  dispatch: React.Dispatch<Action>
+}
+
+function formatMediaTime(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '00:00'
+  const seconds = Math.floor(value)
+  const minutes = Math.floor(seconds / 60)
+  return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+export function MonitorTransport({
+  inputId,
+  inputName,
+  inputPaused,
+  engine,
+  dispatch
+}: MonitorTransportProps): React.JSX.Element {
+  const [position, setPosition] = useState(0)
+  const [duration, setDuration] = useState(0)
+  const [isPaused, setIsPaused] = useState(true)
+  const mediaRef = useRef<HTMLMediaElement | null>(null)
+  // The media element only exists once the source has been acquired, so the
+  // transport has to follow the media snapshot rather than the engine object.
+  const { sources, sourcesRevision } = useEngineMedia(engine)
+
+  useEffect(() => {
+    const source = inputId ? sources.get(inputId) : undefined
+    const element = source?.audioElement ?? (
+      typeof HTMLMediaElement !== 'undefined' && source?.element instanceof HTMLMediaElement
+        ? source.element
+        : null
+    )
+    mediaRef.current = element
+    if (!element) {
+      setPosition(0)
+      setDuration(0)
+      setIsPaused(true)
+      return
+    }
+
+    const sync = (): void => {
+      setPosition(Number.isFinite(element.currentTime) ? element.currentTime : 0)
+      setDuration(Number.isFinite(element.duration) ? element.duration : 0)
+      setIsPaused(element.paused)
+    }
+    const events = ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause', 'ended']
+    events.forEach((event) => element.addEventListener(event, sync))
+    sync()
+    const timer = window.setInterval(sync, 250)
+    return () => {
+      events.forEach((event) => element.removeEventListener(event, sync))
+      window.clearInterval(timer)
+      mediaRef.current = null
+    }
+  }, [sources, sourcesRevision, inputId])
+
+  const media = mediaRef.current
+  const seekable = Boolean(media && Number.isFinite(media.duration) && media.duration > 0)
+  // Camera/live elements may be HTMLMediaElements too, but have no finite
+  // duration. Keep their transport controls inert rather than trying to seek
+  // or alter capture playback.
+  const canTransport = seekable
+  const displayedPaused = media ? isPaused : inputPaused !== false
+  const seek = (delta: number): void => {
+    const current = mediaRef.current
+    if (!current || !Number.isFinite(current.duration) || current.duration <= 0) return
+    try {
+      current.currentTime = Math.max(0, Math.min(current.duration, current.currentTime + delta))
+    } catch {
+      // Live/camera elements can change seekability between the checks above.
+    }
+  }
+  const togglePlayback = (): void => {
+    const current = mediaRef.current
+    if (!current) return
+    if (current.paused) {
+      void current.play().catch(() => undefined)
+    } else {
+      current.pause()
+    }
+    if (inputId && inputPaused !== undefined) {
+      dispatch({ type: 'input/togglePause', inputId })
+    }
+  }
+  const restart = (): void => {
+    const current = mediaRef.current
+    if (!current || !Number.isFinite(current.duration) || current.duration <= 0) return
+    try {
+      current.currentTime = 0
+      void current.play().catch(() => undefined)
+      if (inputId && inputPaused) dispatch({ type: 'input/togglePause', inputId })
+    } catch {
+      // See seek(): media can become non-seekable while a source is replaced.
+    }
+  }
+
+  return (
+    <div className="vmix-monitor-transport" aria-label={`${inputName} transport controls`}>
+      <button type="button" className="vmix-monitor-transport__button" disabled={!seekable} onClick={() => seek(-10)} title="Seek back 10 seconds">−10</button>
+      <button type="button" className="vmix-monitor-transport__button vmix-monitor-transport__play" disabled={!canTransport} onClick={togglePlayback} title={displayedPaused ? 'Play' : 'Pause'}>
+        {displayedPaused ? <IconPlay size={10} /> : <IconPause size={10} />}
+      </button>
+      <button type="button" className="vmix-monitor-transport__button" disabled={!seekable} onClick={() => seek(10)} title="Seek forward 10 seconds">+10</button>
+      <button type="button" className="vmix-monitor-transport__button" disabled={!seekable} onClick={restart} title="Restart media">↺</button>
+      <input
+        className="vmix-monitor-transport__range"
+        type="range"
+        min={0}
+        max={duration || 1}
+        step={0.1}
+        value={Math.min(position, duration || 1)}
+        disabled={!seekable}
+        onChange={(event) => {
+          const current = mediaRef.current
+          if (!current || !seekable) return
+          try { current.currentTime = Number(event.target.value) } catch { /* no-op for a source that stopped being seekable */ }
+        }}
+        aria-label={`${inputName} playback position`}
+      />
+      <span className="vmix-monitor-transport__time">{formatMediaTime(position)} / {formatMediaTime(duration)}</span>
+    </div>
+  )
+}
+
 /**
  * On-Screen Vertical Dual LED Audio Meter with authentic broadcast dB ticks:
  * 0, -6, -12, -24, -40, -60 dB. Overlays the left edge of the video monitor frame.
  */
-function VMixScreenAudioMeter({
+export function VMixScreenAudioMeter({
   inputId,
   isProgram = false,
   state
@@ -166,6 +298,191 @@ function VMixScreenAudioMeter({
   )
 }
 
+interface FullscreenDisplayMenuProps {
+  source: 'preview' | 'program'
+  displays: FullscreenDisplay[]
+  currentSettings?: FullscreenSettings
+  onSelectDisplay: (displayId?: number | null) => void
+  onStop: () => void
+  onClose: () => void
+}
+
+function FullscreenDisplayMenu({
+  source,
+  displays,
+  currentSettings,
+  onSelectDisplay,
+  onStop,
+  onClose
+}: FullscreenDisplayMenuProps): React.JSX.Element {
+  return (
+    <div
+      className="vmix-fullscreen-popover"
+      style={{
+        position: 'absolute',
+        right: 0,
+        top: '100%',
+        marginTop: 4,
+        width: 290,
+        zIndex: 500,
+        background: 'var(--vmix-bg-panel, #111827)',
+        border: '1px solid var(--vmix-border, #374151)',
+        boxShadow: '0 12px 28px rgba(0,0,0,0.5)',
+        borderRadius: 6,
+        padding: 8,
+        color: 'var(--vmix-text, #f3f4f6)',
+        fontSize: 12
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          paddingBottom: 6,
+          borderBottom: '1px solid var(--vmix-border, #1f2937)',
+          marginBottom: 6
+        }}
+      >
+        <span style={{ fontWeight: 700, fontSize: 11, color: 'var(--om-primary, #0284c7)', letterSpacing: '0.05em' }}>
+          PROJECT {source.toUpperCase()} OUTPUT
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{
+            background: 'transparent',
+            border: 'none',
+            color: 'var(--vmix-text-faint, #9ca3af)',
+            cursor: 'pointer',
+            fontSize: 14,
+            lineHeight: 1
+          }}
+          title="Close"
+        >
+          ×
+        </button>
+      </div>
+
+      <div style={{ fontSize: 11, color: 'var(--vmix-text-faint, #9ca3af)', marginBottom: 8, lineHeight: 1.3 }}>
+        Select a display to project on (e.g. secondary monitor, TV, or projector):
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+        {displays.length > 0 ? (
+          displays.map((d, i) => {
+            const isPrimary = d.primary ?? (d as unknown as { isPrimary?: boolean }).isPrimary
+            const isActiveHere =
+              currentSettings?.enabled &&
+              currentSettings.displayId === d.id &&
+              currentSettings.source === source
+            return (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => onSelectDisplay(d.id)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '6px 8px',
+                  borderRadius: 4,
+                  background: isActiveHere ? 'var(--om-primary, #0284c7)' : 'var(--vmix-bg-btn, #1f2937)',
+                  border: isActiveHere ? '1px solid var(--om-primary, #0284c7)' : '1px solid var(--vmix-border, #374151)',
+                  color: isActiveHere ? '#ffffff' : 'var(--vmix-text, #ffffff)',
+                  cursor: 'pointer',
+                  textAlign: 'left'
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 11, color: isActiveHere ? '#ffffff' : 'var(--vmix-text, #e2e8f0)' }}>
+                    {d.name || `Display ${i + 1}`}
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--vmix-text-faint, #94a3b8)' }}>
+                    {d.bounds.width} × {d.bounds.height}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                  {isPrimary ? (
+                    <span
+                      style={{
+                        fontSize: 9,
+                        background: 'var(--vmix-border, #475569)',
+                        color: 'var(--vmix-text, #f1f5f9)',
+                        padding: '1px 4px',
+                        borderRadius: 2
+                      }}
+                    >
+                      PRIMARY
+                    </span>
+                  ) : (
+                    <span
+                      style={{
+                        fontSize: 9,
+                        background: 'var(--om-primary, #0284c7)',
+                        color: '#ffffff',
+                        padding: '1px 4px',
+                        borderRadius: 2,
+                        fontWeight: 600
+                      }}
+                    >
+                      EXTENDED
+                    </span>
+                  )}
+                  {isActiveHere && (
+                    <span style={{ fontSize: 9, color: '#22c55e', fontWeight: 700 }}>● ON AIR</span>
+                  )}
+                </div>
+              </button>
+            )
+          })
+        ) : (
+          <button
+            type="button"
+            onClick={() => onSelectDisplay(null)}
+            style={{
+              padding: '6px 8px',
+              borderRadius: 4,
+              background: 'var(--vmix-bg-btn, #1f2937)',
+              border: '1px solid var(--vmix-border, #374151)',
+              color: 'var(--vmix-text, #ffffff)',
+              cursor: 'pointer',
+              textAlign: 'left',
+              fontSize: 11
+            }}
+          >
+            <div>Display 1 (Primary / Borderless Window)</div>
+            <div style={{ fontSize: 10, color: 'var(--vmix-text-faint, #94a3b8)' }}>Press ESC to exit fullscreen</div>
+          </button>
+        )}
+      </div>
+
+      {currentSettings?.enabled && (
+        <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--vmix-border, #1f2937)' }}>
+          <button
+            type="button"
+            onClick={onStop}
+            style={{
+              width: '100%',
+              padding: '5px 0',
+              background: '#dc2626',
+              border: '1px solid #ef4444',
+              borderRadius: 4,
+              color: '#ffffff',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: 'pointer'
+            }}
+          >
+            Stop Fullscreen Output
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export interface VMixMonitorsProps {
   state: ProjectState
   dispatch: React.Dispatch<Action>
@@ -233,6 +550,25 @@ export function VMixMonitors({
   const [previewSlotRef, previewSize] = useSlotMonitorSize(outputAspect, 54)
   const [programSlotRef, programSize] = useSlotMonitorSize(outputAspect, 54)
 
+  const [streamDockVisible, setStreamDockVisible] = useState<boolean>(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('openmix_panel_stream_dock_visible')
+      if (saved !== null) return saved === 'true'
+    }
+    return true
+  })
+
+  const [streamDockWidth, setStreamDockWidth] = useState<number>(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('openmix_panel_stream_dock_width')
+      if (saved) {
+        const val = parseInt(saved, 10)
+        if (!isNaN(val) && val >= 180 && val <= 500) return val
+      }
+    }
+    return 236
+  })
+
   const previewScene = state.scenes.find((s) => s.id === state.switcher.previewSceneId)
   const programScene = state.scenes.find((s) => s.id === state.switcher.programSceneId)
 
@@ -283,6 +619,92 @@ export function VMixMonitors({
     document.addEventListener('click', handleDocClick)
     return () => document.removeEventListener('click', handleDocClick)
   }, [])
+
+  const [fullscreenPopover, setFullscreenPopover] = useState<'preview' | 'program' | null>(null)
+  const [displays, setDisplays] = useState<FullscreenDisplay[]>([])
+  const previewFullMenuRef = useRef<HTMLDivElement | null>(null)
+  const programFullMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const refreshDisplays = useCallback(async (): Promise<void> => {
+    if (window.openmix?.fullscreenListDisplays) {
+      try {
+        const list = await window.openmix.fullscreenListDisplays()
+        setDisplays(list || [])
+      } catch (err) {
+        console.warn('Failed to query fullscreen displays:', err)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshDisplays()
+  }, [refreshDisplays])
+
+  useEffect(() => {
+    const handleDocClick = (e: MouseEvent): void => {
+      if (
+        previewFullMenuRef.current &&
+        !previewFullMenuRef.current.contains(e.target as Node) &&
+        programFullMenuRef.current &&
+        !programFullMenuRef.current.contains(e.target as Node)
+      ) {
+        setFullscreenPopover(null)
+      }
+    }
+    document.addEventListener('mousedown', handleDocClick)
+    return () => document.removeEventListener('mousedown', handleDocClick)
+  }, [])
+
+  const handleSelectDisplay = useCallback(
+    async (targetSource: 'preview' | 'program', displayId?: number | null): Promise<void> => {
+      setFullscreenPopover(null)
+      if (
+        state.fullscreen?.enabled &&
+        state.fullscreen.displayId === displayId &&
+        state.fullscreen.source === targetSource
+      ) {
+        await window.openmix?.fullscreenClose?.()
+        dispatch({ type: 'fullscreen/set', settings: { enabled: false } })
+        notify({
+          type: 'info',
+          title: 'Fullscreen Closed',
+          message: 'Closed fullscreen projection'
+        })
+      } else {
+        const res = await window.openmix?.fullscreenOpen?.({
+          displayId: displayId ?? null,
+          source: targetSource
+        })
+        if (res?.ok) {
+          dispatch({
+            type: 'fullscreen/set',
+            settings: {
+              enabled: true,
+              displayId: res.displayId,
+              source: targetSource
+            }
+          })
+          notify({
+            type: 'success',
+            title: 'Fullscreen Active',
+            message: `Projecting ${targetSource.toUpperCase()} to Display ${res.displayId ?? 'Primary'}`
+          })
+        }
+      }
+    },
+    [state.fullscreen, dispatch]
+  )
+
+  const handleStopFullscreen = useCallback(async (): Promise<void> => {
+    setFullscreenPopover(null)
+    await window.openmix?.fullscreenClose?.()
+    dispatch({ type: 'fullscreen/set', settings: { enabled: false } })
+    notify({
+      type: 'info',
+      title: 'Fullscreen Stopped',
+      message: 'Fullscreen projection turned off'
+    })
+  }, [dispatch])
 
   const handleSnapshot = useCallback((canvas: HTMLCanvasElement | null, prefix: string): void => {
     if (!canvas) return
@@ -425,11 +847,10 @@ export function VMixMonitors({
             </div>
           </div>
 
-          {/* Screen Frame with Video Canvas + On-Screen LED Meter Overlay */}
+          {/* Screen Frame with Video Canvas */}
           <div className="vmix-monitor__screen">
             <div className="vmix-monitor__frame">
               <canvas className="vmix-monitor__canvas" ref={engine.attachPreviewCanvas} />
-              <VMixScreenAudioMeter inputId={previewInputId} state={state} />
               {state.safeAreas && <SafeAreaGuides />}
               {scopeMode !== 'none' && (
                 <VMixScopeOverlay
@@ -447,10 +868,6 @@ export function VMixMonitors({
             <div className="vmix-monitor-bottom-info">
               <span className="vmix-monitor-format-badge">
                 {state.output.width}×{state.output.height} {state.output.fps} FPS
-              </span>
-              <span className="vmix-monitor-bottom-sep">|</span>
-              <span className="vmix-monitor-bottom-name" title={previewTitle}>
-                {previewTitle}
               </span>
             </div>
             <div className="vmix-monitor-bottom-tools">
@@ -472,27 +889,39 @@ export function VMixMonitors({
                 <IconLayers size={12} />
                 <span className="vmix-tool-label">PIP</span>
               </button>
-              <button
-                type="button"
-                className="vmix-monitor-tool-btn"
-                title="Fullscreen Output"
-                onClick={onToggleExternalOutput}
-              >
-                <IconMaximize size={12} />
-                <span className="vmix-tool-label">Full</span>
-              </button>
-              <button
-                type="button"
-                className="vmix-monitor-tool-btn"
-                title="Preview Input Settings"
-                onClick={() => {
-                  if (previewInputId) onOpenInputSettings(previewInputId)
-                }}
-              >
-                <IconSettings size={12} />
-              </button>
+              <div ref={previewFullMenuRef} style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className={`vmix-monitor-tool-btn ${state.fullscreen?.enabled && state.fullscreen.source === 'preview' ? 'active' : ''}`}
+                  title="Project Preview to Screen / Monitor (Click to choose screen)"
+                  onClick={() => {
+                    void refreshDisplays()
+                    setFullscreenPopover((prev) => (prev === 'preview' ? null : 'preview'))
+                  }}
+                >
+                  <IconMaximize size={12} />
+                  <span className="vmix-tool-label">Full ▾</span>
+                </button>
+                {fullscreenPopover === 'preview' && (
+                  <FullscreenDisplayMenu
+                    source="preview"
+                    displays={displays}
+                    currentSettings={state.fullscreen}
+                    onSelectDisplay={(dId) => void handleSelectDisplay('preview', dId)}
+                    onStop={() => void handleStopFullscreen()}
+                    onClose={() => setFullscreenPopover(null)}
+                  />
+                )}
+              </div>
             </div>
           </div>
+          <MonitorTransport
+            inputId={previewInputId}
+            inputName={previewTitle}
+            inputPaused={previewInput?.paused}
+            engine={engine}
+            dispatch={dispatch}
+          />
         </div>
       </div>
 
@@ -519,7 +948,12 @@ export function VMixMonitors({
       />
 
       {/* Center: Vertical Transition Column */}
-      <VMixTransitionColumn state={state} dispatch={dispatch} onOpenProductionClock={onOpenProductionClock} />
+      <VMixTransitionColumn
+        state={state}
+        dispatch={dispatch}
+        previewInputId={previewInputId}
+        onOpenProductionClock={onOpenProductionClock}
+      />
 
       {/* Resizable Divider between Transition Column and Program Monitor */}
       <PanelDivider
@@ -563,11 +997,9 @@ export function VMixMonitors({
                 </span>
               ) : null}
               <span className="om-header-timer" title="Live Broadcast Timer">
-                🔴 {broadcastTimer}
+                <span className={`om-header-timer-ball ${isLiveActive ? 'is-live' : ''}`} />
+                {broadcastTimer}
               </span>
-              <div className="vmix-monitor__title" title={programTitle}>
-                {programTitle}
-              </div>
             </div>
             <div className="vmix-monitor__header-icons">
               <button
@@ -582,11 +1014,10 @@ export function VMixMonitors({
             </div>
           </div>
 
-          {/* Screen Frame with Video Canvas + Master Audio LED Meter Overlay */}
+          {/* Screen Frame with Video Canvas */}
           <div className="vmix-monitor__screen">
             <div className="vmix-monitor__frame">
               <canvas className="vmix-monitor__canvas" ref={engine.attachProgramCanvas} />
-              <VMixScreenAudioMeter isProgram state={state} />
               {state.safeAreas && <SafeAreaGuides />}
               {state.switcher.ftb && <div className="vmix-monitor__empty is-ftb-banner">FTB (Fade To Black)</div>}
               {!programScene && !state.switcher.ftb && (
@@ -601,9 +1032,8 @@ export function VMixMonitors({
               <span className="vmix-monitor-format-badge">
                 {state.output.width}×{state.output.height} {state.output.fps} FPS
               </span>
-              <span className="vmix-monitor-bottom-sep">|</span>
               <span className="vmix-monitor-bottom-name" title={programTitle}>
-                🔴 Live Output
+                <span className="om-live-dot" /> LIVE OUTPUT
               </span>
             </div>
             <div className="vmix-monitor-bottom-tools">
@@ -625,41 +1055,100 @@ export function VMixMonitors({
                 <IconLayers size={12} />
                 <span className="vmix-tool-label">PIP</span>
               </button>
-              <button
-                type="button"
-                className="vmix-monitor-tool-btn"
-                title="Toggle Fullscreen Program"
-                onClick={onToggleExternalOutput}
-              >
-                <IconMaximize size={12} />
-                <span className="vmix-tool-label">Full</span>
-              </button>
-              <button
-                type="button"
-                className="vmix-monitor-tool-btn"
-                title="Program Input Settings"
-                onClick={() => {
-                  if (programInputId) onOpenInputSettings(programInputId)
-                }}
-              >
-                <IconSettings size={12} />
-              </button>
+              <div ref={programFullMenuRef} style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className={`vmix-monitor-tool-btn ${state.fullscreen?.enabled && state.fullscreen.source === 'program' ? 'active' : ''}`}
+                  title="Project Program to Screen / Monitor (Click to choose screen)"
+                  onClick={() => {
+                    void refreshDisplays()
+                    setFullscreenPopover((prev) => (prev === 'program' ? null : 'program'))
+                  }}
+                >
+                  <IconMaximize size={12} />
+                  <span className="vmix-tool-label">Full ▾</span>
+                </button>
+                {fullscreenPopover === 'program' && (
+                  <FullscreenDisplayMenu
+                    source="program"
+                    displays={displays}
+                    currentSettings={state.fullscreen}
+                    onSelectDisplay={(dId) => void handleSelectDisplay('program', dId)}
+                    onStop={() => void handleStopFullscreen()}
+                    onClose={() => setFullscreenPopover(null)}
+                  />
+                )}
+              </div>
             </div>
           </div>
+          <MonitorTransport
+            inputId={programInputId}
+            inputName={programTitle}
+            inputPaused={programInput?.paused}
+            engine={engine}
+            dispatch={dispatch}
+          />
         </div>
       </div>
 
-      {/* Far Right: Stream & Record Dock */}
-      <VMixStreamRecordDock
-        state={state}
-        dispatch={dispatch}
-        streamControls={streamControls}
-        recordControls={recordControls}
-        onOpenStreamingSettings={onOpenStreamingSettings}
-        onOpenRecordingSettings={onOpenRecordingSettings}
-        onToggleExternalOutput={onToggleExternalOutput}
-        isExternalActive={isExternalActive}
-      />
+      {/* Resizable Divider between Program Monitor and Stream & Record Dock */}
+      {streamDockVisible && (
+        <PanelDivider
+          direction="vertical"
+          title="Drag left or right to resize Stream & Record Dock (Double-click to reset)"
+          onDelta={(dx) => {
+            setStreamDockWidth((prev) => {
+              const next = Math.min(480, Math.max(180, prev - dx))
+              try {
+                localStorage.setItem('openmix_panel_stream_dock_width', String(Math.round(next)))
+              } catch {}
+              return next
+            })
+          }}
+          onReset={() => {
+            setStreamDockWidth(236)
+            try {
+              localStorage.removeItem('openmix_panel_stream_dock_width')
+            } catch {}
+          }}
+        />
+      )}
+
+      {/* Far Right: Stream & Record Dock or Collapsed Restore Button */}
+      {streamDockVisible ? (
+        <VMixStreamRecordDock
+          state={state}
+          dispatch={dispatch}
+          width={streamDockWidth}
+          onClose={() => {
+            setStreamDockVisible(false)
+            try {
+              localStorage.setItem('openmix_panel_stream_dock_visible', 'false')
+            } catch {}
+          }}
+          streamControls={streamControls}
+          recordControls={recordControls}
+          onOpenStreamingSettings={onOpenStreamingSettings}
+          onOpenRecordingSettings={onOpenRecordingSettings}
+          onToggleExternalOutput={onToggleExternalOutput}
+          isExternalActive={isExternalActive}
+        />
+      ) : (
+        <button
+          type="button"
+          className="om-stream-dock-restore-btn"
+          onClick={() => {
+            setStreamDockVisible(true)
+            try {
+              localStorage.setItem('openmix_panel_stream_dock_visible', 'true')
+            } catch {}
+          }}
+          title="Show Stream & Record Panel"
+          aria-label="Show Stream & Record Panel"
+        >
+          <span className="om-restore-text">« Stream & Record</span>
+        </button>
+      )}
     </div>
   )
 }
@@ -668,10 +1157,12 @@ export function VMixMonitors({
 function VMixTransitionColumn({
   state,
   dispatch,
+  previewInputId,
   onOpenProductionClock
 }: {
   state: ProjectState
   dispatch: React.Dispatch<Action>
+  previewInputId?: string
   onOpenProductionClock?: () => void
 }): React.JSX.Element {
   const transition = state.switcher.transition
@@ -846,14 +1337,17 @@ function VMixTransitionColumn({
                 {formatTransitionLabel(slot.kind)}
               </button>
               <button
-                className="vmix-trans-arrow"
+                className={`vmix-trans-arrow ${isMenuOpen ? 'is-open' : ''}`}
                 onClick={(e) => {
                   e.stopPropagation()
                   setOpenMenu(isMenuOpen ? null : `slot-${slot.id}`)
                 }}
                 title={`Configure Transition ${slot.id} Effect & Duration`}
+                aria-label={`Choose transition effect for slot ${slot.id}`}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
               >
-                ▾
+                <span aria-hidden="true">⌄</span>
               </button>
               {isMenuOpen && (
                 <div
@@ -886,6 +1380,7 @@ function VMixTransitionColumn({
                       className={slot.kind === k ? 'is-active' : ''}
                       onClick={() => {
                         updateSlot(slot.id, { kind: k })
+                        setOpenMenu(null)
                       }}
                     >
                       {formatTransitionLabel(k)}
@@ -991,6 +1486,9 @@ function VMixTransitionColumn({
         </div>
       </div>
 
+      {/* Keep the elapsed/production clock attached to the T-bar workflow. */}
+      <ProductionClocks onOpenProductionClock={onOpenProductionClock} />
+
       {/* Dual Bottom Transition Actions: AUTO and TAKE */}
       <div className="vmix-trans-action-row">
         <button
@@ -1011,11 +1509,50 @@ function VMixTransitionColumn({
         </button>
       </div>
 
+      {/* Overlay Channels Control (vMix 1..10) */}
+      <div className="vmix-trans-overlays-section" aria-label="Overlay Channels">
+        <div className="vmix-trans-overlays-label">OVERLAY</div>
+        <div className="vmix-trans-overlays-grid">
+          {OVERLAY_CHANNELS.map((ch) => {
+            const ovl = state.overlays.find((o) => o.channel === ch)
+            const isOnAir = Boolean(ovl?.active)
+            const isAssigned = Boolean(ovl?.inputId)
+            const assignedInput = state.inputs.find((i) => i.id === ovl?.inputId)
+            return (
+              <button
+                key={ch}
+                type="button"
+                className={`vmix-trans-ovl-btn ${isOnAir ? 'is-active' : isAssigned ? 'is-assigned' : ''}`}
+                onClick={() => {
+                  const fallbackInputId = previewInputId || state.inputs[0]?.id
+                  dispatch({ type: 'overlay/toggleOnAir', channel: ch, fallbackInputId })
+                }}
+                title={
+                  isOnAir
+                    ? `Overlay ${ch} is ON AIR (${assignedInput?.name || 'Program'})\nClick to take OFF AIR`
+                    : isAssigned
+                    ? `Overlay ${ch} is assigned (${assignedInput?.name})\nClick to take ON AIR`
+                    : `Overlay ${ch}: Take Preview on Program as Overlay ${ch}`
+                }
+              >
+                {ch}
+              </button>
+            )
+          })}
+          <button
+            type="button"
+            className="vmix-trans-ovl-btn vmix-trans-ovl-btn--alloff"
+            onClick={() => dispatch({ type: state.overlays.some((overlay) => overlay.active) ? 'overlay/allOff' : 'overlay/allOn' })}
+            title={state.overlays.some((overlay) => overlay.active) ? 'Turn all assigned overlays off' : 'Turn all assigned overlays on'}
+          >
+            {state.overlays.some((overlay) => overlay.active) ? 'OFF' : 'ON'}
+          </button>
+        </div>
+      </div>
+
       {/* Program Master Audio Playing Indicator */}
       <VMixMasterAudioIndicator state={state} />
 
-      {/* Production Clocks (User Guide p. 21-22) */}
-      <ProductionClocks onOpenProductionClock={onOpenProductionClock} />
     </div>
   )
 }
@@ -1106,9 +1643,8 @@ export function VMixMasterAudioIndicator({ state }: { state: ProjectState }): Re
 }
 
 /**
- * Dual Production Clocks beneath T-Bar (vMix User Guide p. 21-22).
- * Clock 1: Recording or Streaming elapsed time.
- * Clock 2: System Time of Day.
+ * Mini Clean Timer Card with status ball indicator.
+ * Displays live recording/streaming elapsed time and system time of day in a compact, sleek card.
  */
 export function ProductionClocks({ onOpenProductionClock }: { onOpenProductionClock?: () => void } = {}): React.JSX.Element {
   const [timeStr, setTimeStr] = useState(() => formatSystemTime())
@@ -1143,27 +1679,34 @@ export function ProductionClocks({ onOpenProductionClock }: { onOpenProductionCl
     }
   }, [])
 
-  const clock1Tag = isRecording ? 'REC' : isStreaming ? 'STR' : 'REC'
-  const clock1Class = isRecording
-    ? 'vmix-prod-clock--recording'
+  const ballClass = isRecording
+    ? 'vmix-timer-ball--recording'
     : isStreaming
-      ? 'vmix-prod-clock--streaming'
-      : 'vmix-prod-clock--idle'
+    ? 'vmix-timer-ball--streaming'
+    : 'vmix-timer-ball--idle'
+
+  const tagLabel = isRecording ? 'REC' : isStreaming ? 'LIVE' : 'ELAPSED'
 
   return (
     <div
-      className="vmix-production-clocks"
-      title="vMix Production Clocks (User Guide p. 21-22) — Double-click to configure"
+      className="vmix-timer-mini-card"
+      title="Broadcast Timer & Production Clocks — Double-click to configure"
       onDoubleClick={onOpenProductionClock}
-      style={{ cursor: 'pointer' }}
+      role="timer"
+      aria-label="Broadcast timer"
     >
-      <div className={`vmix-prod-clock ${clock1Class}`}>
-        <span className="vmix-prod-clock__tag">{clock1Tag}</span>
-        <span className="vmix-prod-clock__time">{recElapsed}</span>
+      <div className="vmix-timer-mini-top">
+        <div className="vmix-timer-ball-wrap">
+          <span className={`vmix-timer-ball ${ballClass}`} />
+        </div>
+        <div className="vmix-timer-info">
+          <span className="vmix-timer-tag">{tagLabel}</span>
+          <span className="vmix-timer-digits">{recElapsed}</span>
+        </div>
       </div>
-      <div className="vmix-prod-clock vmix-prod-clock--tod">
-        <span className="vmix-prod-clock__tag">TIME</span>
-        <span className="vmix-prod-clock__time">{timeStr}</span>
+      <div className="vmix-timer-mini-sub">
+        <span className="vmix-timer-sub-tag">TIME</span>
+        <span className="vmix-timer-sub-digits">{timeStr}</span>
       </div>
     </div>
   )

@@ -41,7 +41,6 @@ export function VMixCategoryBar({
   dispatch?: React.Dispatch<import('../state/reducer').Action>
 }): React.JSX.Element {
   const [showSearch, setShowSearch] = useState(false)
-  const [hoverTabId, setHoverTabId] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [renamingCatId, setRenamingCatId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -216,17 +215,11 @@ export function VMixCategoryBar({
               key={cat.id}
               className={`vmix-category-tab ${isActive ? 'is-active' : ''}`}
               style={{
-                background: `linear-gradient(180deg, ${cat.color} 0%, ${shade(cat.color, -22)} 100%)`,
-                borderColor: isActive ? '#ffffff' : shade(cat.color, -10),
-                boxShadow: isActive
-                  ? `0 0 0 1px rgba(255,255,255,0.25), 0 1px 6px ${cat.color}55`
-                  : hoverTabId === cat.id
-                    ? `0 1px 4px ${cat.color}66`
-                    : undefined,
+                backgroundColor: cat.color,
+                border: '1px solid transparent',
+                opacity: 1,
                 color: pickTextColor(cat.color)
               }}
-              onMouseEnter={() => setHoverTabId(cat.id)}
-              onMouseLeave={() => setHoverTabId(null)}
               onClick={() => onSelectCategory(cat.id)}
               onDoubleClick={(e) => {
                 e.preventDefault()
@@ -235,8 +228,10 @@ export function VMixCategoryBar({
               onContextMenu={(e) => handleTabContextMenu(e, cat.id)}
               title={title}
             >
-              <span className="vmix-category-tab__dot" style={{ background: pickTextColor(cat.color), opacity: 0.75 }} />
-              <span className="vmix-category-tab__text">{cat.label}</span>
+              <span className="vmix-category-tab__dot" style={{ background: pickTextColor(cat.color), opacity: 0.9 }} />
+              <span className="vmix-category-tab__text" style={{ color: pickTextColor(cat.color), fontWeight: 700 }}>
+                {cat.label}
+              </span>
             </button>
           )
         })}
@@ -409,22 +404,6 @@ export function VMixCategoryBar({
 }
 
 /* ------------------------------------------------------------------ helpers */
-
-function shade(hex: string, amount: number): string {
-  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim())
-  if (!m) return hex
-  const num = parseInt(m[1]!, 16)
-  const r = (num >> 16) & 0xff
-  const g = (num >> 8) & 0xff
-  const b = num & 0xff
-  const adjust = (c: number): number => {
-    const pct = amount / 100
-    if (pct >= 0) return Math.round(c + (255 - c) * pct)
-    return Math.round(c * (1 + pct))
-  }
-  const toHex = (c: number): string => c.toString(16).padStart(2, '0')
-  return `#${toHex(adjust(r))}${toHex(adjust(g))}${toHex(adjust(b))}`
-}
 
 function pickTextColor(hex: string): string {
   const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim())

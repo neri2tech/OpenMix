@@ -21,6 +21,8 @@ interface ActiveStreamGroup {
   process: FfmpegProcess | null
   supervisor: ProcessSupervisor
   options: StreamCommandOptions
+  /** Which Program picture this group encodes. */
+  feed: 'program' | 'clean'
 }
 
 export class StreamingHub extends EventEmitter {
@@ -55,7 +57,8 @@ export class StreamingHub extends EventEmitter {
     const codec = req.videoCodec ?? 'auto'
     const preset = req.encoderPreset ?? 'veryfast'
     const hw = req.useHardwareEncoder !== false
-    return `${w}x${h}@${fps}:${br}:${codec}:${preset}:${hw}`
+    const feed = req.feed ?? 'program'
+    return `${feed}:${w}x${h}@${fps}:${br}:${codec}:${preset}:${hw}`
   }
 
   /**
@@ -121,6 +124,7 @@ export class StreamingHub extends EventEmitter {
         profile: primary.profile,
         verifiedEncoders: this.encoderCache?.verified
       }
+      const feed: 'program' | 'clean' = primary.feed ?? 'program'
 
       const destinations: MultiStreamDestination[] = channels.map((c) => ({
         id: c.channelId ?? 1,
@@ -139,7 +143,10 @@ export class StreamingHub extends EventEmitter {
         id: groupId,
         type: 'stream',
         name: `StreamHub (${channels.length} destinations)`,
-        autoRestart: true
+        // Same reason as the single-channel streamer: a restarted encoder
+        // cannot parse the mid-stream bytes a running recorder produces.
+        autoRestart: false,
+        heartbeatTimeoutMs: 15000
       })
 
       const group: ActiveStreamGroup = {
@@ -147,7 +154,8 @@ export class StreamingHub extends EventEmitter {
         channels,
         process: proc,
         supervisor,
-        options
+        options,
+        feed
       }
 
       proc.start()
@@ -201,10 +209,14 @@ export class StreamingHub extends EventEmitter {
   }
 
   /**
-   * Forward a video/audio data chunk from the renderer to all active stream encoders.
+   * Forward a video/audio data chunk to active stream encoders.
+   *
+   * `feed` selects Program (with overlays) or Clean. Omitting it writes every
+   * group — only safe when a single feed is live.
    */
-  public async writeChunk(chunk: Uint8Array): Promise<void> {
+  public async writeChunk(chunk: Uint8Array, feed?: 'program' | 'clean'): Promise<void> {
     for (const group of this.activeGroups.values()) {
+      if (feed && group.feed !== feed) continue
       if (group.process) {
         group.supervisor.heartbeat()
         await group.process.write(chunk)
@@ -287,6 +299,16 @@ export class StreamingHub extends EventEmitter {
 
   public isStreaming(): boolean {
     return this.activeGroups.size > 0
+  }
+
+  /** Recent ffmpeg stderr for a channel, or null when that channel is not in the hub. */
+  public getProcessStatus(channelId: number): { state: 'idle' | 'running' | 'failed'; error?: string; log: string[] } | null {
+    const groupId = this.channelToGroup.get(channelId)
+    if (!groupId) return null
+    const group = this.activeGroups.get(groupId)
+    if (!group?.process) return { state: 'idle', log: [] }
+    const status = group.process.getStatus()
+    return { state: status.state, error: status.error, log: status.log }
   }
 }
 

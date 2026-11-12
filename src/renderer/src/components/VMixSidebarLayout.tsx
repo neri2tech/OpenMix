@@ -61,7 +61,7 @@ export function VMixSidebarLayout<K extends string>({
   onClose
 }: VMixSidebarLayoutProps<K>): React.JSX.Element {
   return (
-    <div className="vmix-modal-backdrop" onClick={onClose}>
+    <div className="vmix-modal-backdrop">
       <div
         className="vmix-modal-window vmix-modal-window--sidebar"
         onClick={(e) => e.stopPropagation()}

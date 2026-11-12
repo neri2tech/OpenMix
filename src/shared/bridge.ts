@@ -127,6 +127,8 @@ export interface StartStreamRequest {
   audioSampleRate?: number
   useHardwareEncoder?: boolean
   profile?: string
+  /** Which Program picture this destination encodes. Default: program (with overlays). */
+  feed?: 'program' | 'clean'
 }
 
 export interface DestinationStatus {

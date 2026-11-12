@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { StoreProvider, useStore } from './state/store'
-import { useEngine } from './state/useEngine'
+import { useEngine, useEngineMedia } from './state/useEngine'
 import { AudioEngine } from './media/audioEngine'
 import { Shell } from './components/Shell'
 import { FullscreenOutputView } from './components/FullscreenOutputView'
@@ -194,34 +194,35 @@ function Workspace(): React.JSX.Element {
   // Connect each open input's audio to the mixer graph, then keep faders
   // applied. Both run on the same revision so a fader change never re-creates a
   // connection (which would throw, since a source can only be connected once).
+  const { sources, sourcesRevision } = useEngineMedia(engine)
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
-    for (const [inputId, source] of engine.sources) {
+    for (const [inputId, source] of sources) {
       audio.connectSource(inputId, source)
     }
-    for (const inputId of [...engine.sources.keys()]) {
+    for (const inputId of [...sources.keys()]) {
       if (!state.inputs.some((input) => input.id === inputId)) audio.disconnect(inputId)
     }
     // Diagnostic seam: reports what the audio graph actually contains. Used by
     // tools/audio-diag.mjs; harmless in production.
     const target = window as unknown as { __openmixAudioDebug?: () => unknown }
     target.__openmixAudioDebug = () => ({
-      sourceInputIds: [...engine.sources.keys()],
+      sourceInputIds: [...sources.keys()],
       connectedInputIds: audio.connectedInputIds(),
       connectedCount: audio.connectedCount,
-      hasAudioStream: [...engine.sources.values()].filter(
+      hasAudioStream: [...sources.values()].filter(
         (source) => (source.audioStream?.getAudioTracks().length ?? 0) > 0
       ).length,
-      hasAudioElement: [...engine.sources.values()].filter((source) => source.audioElement).length
+      hasAudioElement: [...sources.values()].filter((source) => source.audioElement).length
     })
-  }, [engine.sources, engine.sourcesRevision, state.inputs])
+  }, [sources, sourcesRevision, state.inputs])
 
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
     audio.apply(state.audio)
-  }, [state.audio, engine.sourcesRevision])
+  }, [state.audio, sourcesRevision])
 
   /**
    * Read-only snapshot of the project, for automation and diagnostics.
@@ -471,7 +472,8 @@ function Workspace(): React.JSX.Element {
           if (event.candidate) {
             channel.postMessage({
               type: 'ice-candidate',
-              candidate: event.candidate,
+              // Send the serializable ICE init, not the browser RTC object.
+              candidate: event.candidate.toJSON(),
               target: 'fullscreen'
             })
           }

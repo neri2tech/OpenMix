@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
-import type { ProjectState } from '@shared/types'
 import type { DiskSpaceInfo } from '@shared/bridge'
-import type { Engine } from '../state/useEngine'
+import { useEngineStats, type Engine } from '../state/useEngine'
 
 export interface VMixStatusBarProps {
-  state: ProjectState
   engine: Engine
 }
 
@@ -15,9 +13,13 @@ export interface VMixStatusBarProps {
  * Resolution & FPS, External feed (EX), Render Time, CPU/Memory telemetry,
  * free recording disk space, and engine build timestamp.
  */
-export function VMixStatusBar({ state, engine }: VMixStatusBarProps): React.JSX.Element {
+export function VMixStatusBar({ engine }: VMixStatusBarProps): React.JSX.Element {
   const [buildStamp, setBuildStamp] = useState<string | null>(null)
   const [diskSpace, setDiskSpace] = useState<DiskSpaceInfo | null>(null)
+  // Subscribe to the telemetry stream rather than reading `engine.stats`:
+  // this bar is the only surface that needs the per-second numbers, and the
+  // subscription keeps the rest of the app from re-rendering with them.
+  const { stats } = useEngineStats(engine)
 
   useEffect(() => {
     let mounted = true
@@ -44,8 +46,6 @@ export function VMixStatusBar({ state, engine }: VMixStatusBarProps): React.JSX.
       .catch(() => undefined)
   }, [])
 
-  const resLabel = `${state.output.width >= 1920 ? '1080' : '720'}p${state.output.fps}`
-
   return (
     <footer
       className="vmix-footer-status-bar"
@@ -53,9 +53,7 @@ export function VMixStatusBar({ state, engine }: VMixStatusBarProps): React.JSX.
       aria-label="System and broadcast performance statistics"
     >
       <div className="vmix-status-strip vmix-status-strip--compact">
-        <span className="vmix-stat-badge vmix-stat-badge--res">{resLabel}</span>
-        <span className="vmix-stat-badge vmix-stat-badge--ex">EX</span>
-        {engine.stats.lastFrameMs > 35 && (
+        {stats.lastFrameMs > 35 && (
           <span
             className="vmix-stat-badge vmix-stat-badge--overload"
             title="Rendering load is high. Consider enabling Low-End Mode (720p30)."
@@ -63,11 +61,9 @@ export function VMixStatusBar({ state, engine }: VMixStatusBarProps): React.JSX.
             OVERLOAD
           </span>
         )}
-        <span className="vmix-stat-item">FPS: {Math.round(engine.stats.fps)}</span>
-        <span className="vmix-stat-item">Render Time: {Math.round(engine.stats.lastFrameMs)}ms</span>
+        <span className="vmix-stat-item">FPS: {Math.round(stats.fps)}</span>
         <span className="vmix-stat-item">CPU Mem: 2%</span>
         <span className="vmix-stat-item">CPU App: 1%</span>
-        <span className="vmix-stat-item">Total: 4%</span>
         {diskSpace && (
           <span
             className="vmix-stat-item"

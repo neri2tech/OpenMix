@@ -502,9 +502,10 @@ export function VMixTitleEditorModal({
         </div>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10, overflow: 'hidden' }}>
+      <div className="vmix-title-editor-shell" style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10, overflow: 'hidden' }}>
         {/* Top Mode Switcher Bar */}
         <div
+          className="vmix-title-modebar"
           style={{
             display: 'flex',
             justifyContent: 'space-between',
@@ -530,7 +531,7 @@ export function VMixTitleEditorModal({
               }}
               onClick={() => setEditorMode('quick')}
             >
-              📝 Quick Data & Content Editor
+              <span className="vmix-mode-icon">✎</span> Quick Data & Content Editor
             </button>
             <button
               type="button"
@@ -545,7 +546,7 @@ export function VMixTitleEditorModal({
               }}
               onClick={() => setEditorMode('designer')}
             >
-              🎨 Visual Layout & Designer Mode
+              <span className="vmix-mode-icon">✦</span> Visual Layout & Designer Mode
             </button>
           </div>
 
@@ -570,7 +571,8 @@ export function VMixTitleEditorModal({
         </div>
 
         {/* Live Canvas Preview */}
-        <div style={{ position: 'relative', background: '#090d16', border: '1px solid #1e293b', borderRadius: 6, overflow: 'hidden', flexShrink: 0, textAlign: 'center' }}>
+        <div className="vmix-title-live-preview" style={{ position: 'relative', background: '#090d16', border: '1px solid #1e293b', borderRadius: 6, overflow: 'hidden', flexShrink: 0, textAlign: 'center' }}>
+          <span className="vmix-preview-label">LIVE PREVIEW · {editorMode === 'quick' ? 'QUICK DATA' : 'VISUAL DESIGNER'}</span>
           <div style={{ width: '100%', height: 230, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <canvas
               ref={canvasRef}

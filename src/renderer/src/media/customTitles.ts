@@ -15,6 +15,17 @@
 import type { GtTitleData } from '@shared/types'
 import type { GtTabCategory, GtTitlePreset } from './gtTitlePresets'
 
+/** Animations supported by the GT Designer preview renderer. */
+export type DesignerAnimation =
+  | 'none'
+  | 'fade'
+  | 'fly-left'
+  | 'fly-bottom'
+  | 'zoom'
+  | 'wipe'
+  | 'slide'
+  | 'rotate'
+
 export interface DesignerLayer {
   id: string
   name: string
@@ -36,7 +47,17 @@ export interface DesignerLayer {
   skew: number
   visible: boolean
   locked: boolean
-  animation: 'none' | 'fade' | 'fly-left' | 'fly-bottom' | 'zoom'
+  /** Legacy Transition In field retained for existing saved titles. */
+  animation: DesignerAnimation
+
+  // GT Designer animation extensions
+  transitionIn?: DesignerAnimation
+  transitionOut?: DesignerAnimation
+  continuousAnimation?: DesignerAnimation
+  animationDuration?: number
+  animationDelay?: number
+  animationDirection?: 'left' | 'right' | 'top' | 'bottom'
+  animationEasing?: 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out'
 
   // Typography extensions
   italic?: boolean
@@ -439,6 +460,202 @@ function drawRoundedRect(
   ctx.closePath()
 }
 
+const DESIGNER_ANIMATION_DURATION = 650
+
+interface DesignerTransitionState {
+  animation: DesignerAnimation
+  entering: boolean
+  progress: number
+}
+
+function clampAnimationProgress(progress: number): number {
+  return Math.max(0, Math.min(1, progress))
+}
+
+function easeAnimationProgress(
+  progress: number,
+  easing: DesignerLayer['animationEasing'] = 'ease-out'
+): number {
+  const p = clampAnimationProgress(progress)
+  switch (easing) {
+    case 'linear':
+      return p
+    case 'ease-in':
+      return p * p
+    case 'ease-in-out':
+      return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2
+    case 'ease-out':
+    default:
+      return 1 - Math.pow(1 - p, 3)
+  }
+}
+
+function getAnimationDuration(layer: DesignerLayer): number {
+  return Math.max(80, layer.animationDuration ?? DESIGNER_ANIMATION_DURATION)
+}
+
+function getTransitionState(layer: DesignerLayer, timeMs: number): DesignerTransitionState | null {
+  const transitionIn = layer.transitionIn ?? layer.animation ?? 'none'
+  const transitionOut = layer.transitionOut ?? 'none'
+  const hasTransitionIn = transitionIn !== 'none'
+  const hasTransitionOut = transitionOut !== 'none'
+
+  // A stopped designer preview is deliberately rendered in its fully visible state.
+  // This preserves the previous static-preview behavior for existing call sites.
+  if (timeMs <= 0 || (!hasTransitionIn && !hasTransitionOut)) return null
+
+  const duration = getAnimationDuration(layer)
+  const delay = Math.max(0, layer.animationDelay ?? 0)
+  if (timeMs <= delay) return null
+
+  const cycleDuration = duration * (1 + (hasTransitionIn ? 1 : 0) + (hasTransitionOut ? 1 : 0))
+  let elapsed = (timeMs - delay) % cycleDuration
+
+  if (hasTransitionIn) {
+    if (elapsed < duration) {
+      return {
+        animation: transitionIn,
+        entering: true,
+        progress: easeAnimationProgress(elapsed / duration, layer.animationEasing)
+      }
+    }
+    elapsed -= duration
+  }
+
+  // Keep the title visible between the two storyboard transitions.
+  if (elapsed < duration) return null
+  elapsed -= duration
+
+  if (hasTransitionOut && elapsed < duration) {
+    return {
+      animation: transitionOut,
+      entering: false,
+      progress: easeAnimationProgress(elapsed / duration, layer.animationEasing)
+    }
+  }
+
+  return null
+}
+
+function applyDirectionalOffset(
+  ctx: CanvasRenderingContext2D,
+  direction: DesignerLayer['animationDirection'],
+  distance: number,
+  defaultDirection: 'left' | 'right' | 'top' | 'bottom'
+): void {
+  const resolvedDirection = direction ?? defaultDirection
+  if (resolvedDirection === 'left') ctx.translate(-distance, 0)
+  if (resolvedDirection === 'right') ctx.translate(distance, 0)
+  if (resolvedDirection === 'top') ctx.translate(0, -distance)
+  if (resolvedDirection === 'bottom') ctx.translate(0, distance)
+}
+
+function applyWipeClip(
+  ctx: CanvasRenderingContext2D,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number,
+  progress: number,
+  entering: boolean,
+  direction: DesignerLayer['animationDirection']
+): void {
+  const p = clampAnimationProgress(progress)
+  const resolvedDirection = direction ?? 'left'
+  const horizontal = resolvedDirection === 'left' || resolvedDirection === 'right'
+  const revealed = (horizontal ? lw : lh) * (entering ? p : 1 - p)
+
+  ctx.beginPath()
+  if (resolvedDirection === 'right') {
+    ctx.rect(lx + lw - revealed, ly, revealed, lh)
+  } else if (resolvedDirection === 'top') {
+    ctx.rect(lx, ly + lh - revealed, lw, revealed)
+  } else if (resolvedDirection === 'bottom') {
+    ctx.rect(lx, ly, lw, revealed)
+  } else {
+    ctx.rect(lx, ly, revealed, lh)
+  }
+  ctx.clip()
+}
+
+function applyTransitionAnimation(
+  ctx: CanvasRenderingContext2D,
+  layer: DesignerLayer,
+  state: DesignerTransitionState,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number
+): void {
+  const p = clampAnimationProgress(state.progress)
+  const remaining = 1 - p
+
+  switch (state.animation) {
+    case 'fade':
+      ctx.globalAlpha = (typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1) * (state.entering ? p : remaining)
+      break
+    case 'fly-left':
+      applyDirectionalOffset(ctx, layer.animationDirection, (state.entering ? remaining : p) * lw, 'left')
+      break
+    case 'fly-bottom':
+      applyDirectionalOffset(ctx, layer.animationDirection, (state.entering ? remaining : p) * lh, 'bottom')
+      break
+    case 'zoom': {
+      const scale = state.entering ? 0.78 + p * 0.22 : 1 - p * 0.22
+      ctx.translate(lx + lw / 2, ly + lh / 2)
+      ctx.scale(scale, scale)
+      ctx.translate(-(lx + lw / 2), -(ly + lh / 2))
+      break
+    }
+    case 'wipe':
+      applyWipeClip(ctx, lx, ly, lw, lh, p, state.entering, layer.animationDirection)
+      break
+    case 'slide':
+      applyDirectionalOffset(ctx, layer.animationDirection, (state.entering ? remaining : p) * lw, 'right')
+      break
+    case 'rotate': {
+      const direction = layer.animationDirection === 'left' || layer.animationDirection === 'top' ? -1 : 1
+      const angle = direction * (state.entering ? remaining : p) * (Math.PI / 2)
+      ctx.translate(lx + lw / 2, ly + lh / 2)
+      ctx.rotate(angle)
+      ctx.translate(-(lx + lw / 2), -(ly + lh / 2))
+      break
+    }
+    case 'none':
+    default:
+      break
+  }
+}
+
+function applyContinuousAnimation(
+  ctx: CanvasRenderingContext2D,
+  layer: DesignerLayer,
+  timeMs: number,
+  lx: number,
+  ly: number,
+  lw: number,
+  lh: number
+): void {
+  const animation = layer.continuousAnimation
+  if (!animation || animation === 'none' || timeMs <= 0) return
+
+  const delay = Math.max(0, layer.animationDelay ?? 0)
+  if (timeMs <= delay) return
+
+  const duration = getAnimationDuration(layer)
+  const phase = ((timeMs - delay) / duration) * Math.PI * 2
+  if (animation === 'rotate') {
+    const direction = layer.animationDirection === 'left' || layer.animationDirection === 'top' ? -1 : 1
+    ctx.translate(lx + lw / 2, ly + lh / 2)
+    ctx.rotate(direction * phase)
+    ctx.translate(-(lx + lw / 2), -(ly + lh / 2))
+  } else if (animation === 'slide') {
+    const offset = Math.sin(phase) * Math.min(lw, lh) * 0.04
+    const direction = layer.animationDirection === 'top' || layer.animationDirection === 'bottom' ? 'bottom' : 'right'
+    applyDirectionalOffset(ctx, direction, offset, 'right')
+  }
+}
+
 /**
  * Universal canvas renderer for DesignerLayer arrays.
  * Renders shapes, typography (weights, strokes, shadows, letter spacing),
@@ -479,6 +696,12 @@ export function renderDesignerLayers(
       ctx.shadowOffsetX = layer.shadowOffsetX ?? 0
       ctx.shadowOffsetY = layer.shadowOffsetY ?? 0
     }
+
+    const transitionState = getTransitionState(layer, timeMs)
+    if (transitionState) {
+      applyTransitionAnimation(ctx, layer, transitionState, lx, ly, lw, lh)
+    }
+    applyContinuousAnimation(ctx, layer, timeMs, lx, ly, lw, lh)
 
     // 1. SHAPE / BACKGROUND FILL
     if (layer.type === 'shape' || (layer.backgroundColor && layer.backgroundColor !== 'transparent')) {

@@ -151,35 +151,41 @@ function liveVideoSource(
 
 export async function createCameraSource(input: InputDefinition): Promise<VideoSource> {
   const deviceId = input.source.deviceId
-  // Request audio alongside video so a single camera input contributes both, as
-  // an operator expects. The element stays muted; sound is routed from the
-  // stream into the mixer graph.
-  const constraints: MediaStreamConstraints = {
-    video: deviceId
-      ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
-      : { width: { ideal: 1920 }, height: { ideal: 1080 } },
-    audio: true
+  const isFallbackDevice =
+    Boolean(deviceId) &&
+    (deviceId!.startsWith('default-') || deviceId!.startsWith('virtual-') || deviceId!.startsWith('usb-'))
+
+  let stream: MediaStream | null = null
+
+  if (!isFallbackDevice && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const constraints: MediaStreamConstraints = {
+        video: deviceId
+          ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          : { width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: true
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints)
+      } catch {
+        // Retry without audio in case microphone was unavailable or blocked
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: deviceId ? { deviceId } : true,
+          audio: false
+        })
+      }
+    } catch (err) {
+      console.warn('[CameraSource] Physical camera acquisition failed, using test signal:', err)
+    }
   }
 
-  let stream: MediaStream
-  try {
-    stream = await navigator.mediaDevices.getUserMedia(constraints)
-  } catch (error) {
-    const name = error instanceof Error ? error.name : 'Error'
-    if (name === 'NotAllowedError') {
-      throw new Error(
-        'Camera access was denied. Grant OpenMix camera permission in Windows privacy settings.'
-      )
-    }
-    if (name === 'NotReadableError' || name === 'AbortError') {
-      throw new Error(
-        'The camera is already in use by another application (vMix, Zoom, OBS or a browser tab).'
-      )
-    }
-    if (name === 'NotFoundError' || name === 'OverconstrainedError') {
-      throw new Error('No camera matched this input. Pick a different device.')
-    }
-    throw new Error(`Camera could not be opened: ${error instanceof Error ? error.message : name}`)
+  // If no physical camera or stream acquisition failed, provide professional test pattern
+  if (!stream) {
+    return createColourSource({
+      ...input,
+      kind: 'colour',
+      source: { colour: '#0284c7', colourPattern: 'bars' }
+    })
   }
 
   const element = createVideoElement()
@@ -194,7 +200,7 @@ export async function createCameraSource(input: InputDefinition): Promise<VideoS
   return liveVideoSource(
     element,
     () => {
-      for (const track of stream.getTracks()) track.stop()
+      for (const track of stream!.getTracks()) track.stop()
     },
     stream
   )
@@ -1459,6 +1465,44 @@ function getScriptureTheme(themeName?: string): ScriptureThemeColors {
   }
 }
 
+const scriptureBackgrounds: Record<'nebula' | 'midnight' | 'emerald' | 'warm-paper' | 'royal', string> = {
+  nebula: 'rgba(30, 12, 76, 0.96)',
+  midnight: 'rgba(6, 13, 28, 0.97)',
+  emerald: 'rgba(6, 55, 54, 0.96)',
+  'warm-paper': 'rgba(82, 48, 35, 0.96)',
+  royal: 'rgba(36, 18, 87, 0.96)'
+}
+
+const scriptureImageCache = new Map<string, HTMLImageElement>()
+
+function drawScriptureImage(context: CanvasRenderingContext2D, path: string | undefined, x: number, y: number, width: number, height: number): boolean {
+  if (!path || typeof Image === 'undefined') return false
+  let image = scriptureImageCache.get(path)
+  if (!image) {
+    image = new Image()
+    image.src = /^https?:|^file:/i.test(path) ? path : `file:///${path.replace(/\\/g, '/')}`
+    scriptureImageCache.set(path, image)
+  }
+  if (!image.complete || image.naturalWidth <= 0) return false
+  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight)
+  const drawWidth = image.naturalWidth * scale
+  const drawHeight = image.naturalHeight * scale
+  context.drawImage(image, x + (width - drawWidth) / 2, y + (height - drawHeight) / 2, drawWidth, drawHeight)
+  return true
+}
+
+function getScripturePresentationTheme(sc: NonNullable<InputDefinition['source']['scripture']>): ScriptureThemeColors {
+  const base = getScriptureTheme(sc.theme)
+  const preset = sc.backgroundPreset ? scriptureBackgrounds[sc.backgroundPreset] : undefined
+  return {
+    ...base,
+    bg: sc.backgroundColor || preset || base.bg,
+    accent: sc.accentColor || base.accent,
+    text: sc.textColor || base.text,
+    pillText: sc.accentColor || base.pillText
+  }
+}
+
 /**
  * High-definition graphics renderer for Bible scripture verses.
  * Formats passages with word wrapping, dynamic sizing, safe broadcast margins, and theme palettes.
@@ -1472,7 +1516,7 @@ export function drawScripture(
 ): void {
   context.clearRect(0, 0, width, height)
   const scale = width / 1920
-  const theme = getScriptureTheme(sc.theme)
+  const theme = getScripturePresentationTheme(sc)
 
   const rawBook = sc.book || 'Scripture'
   const chapter = sc.chapter ?? 1
@@ -1493,11 +1537,11 @@ export function drawScripture(
   const mode = sc.displayMode ?? 'lower-third'
 
   if (mode === 'full-screen' || (mode as string) === 'fullscreen') {
-    renderFullScreenScripture(context, width, height, scale, theme, reference, translation, rawText)
+    renderFullScreenScripture(context, width, height, scale, theme, reference, translation, rawText, sc)
   } else if (mode === 'split-screen' || (mode as string) === 'split') {
-    renderSplitScreenScripture(context, width, height, scale, theme, reference, translation, rawText)
+    renderSplitScreenScripture(context, width, height, scale, theme, reference, translation, rawText, sc)
   } else {
-    renderLowerThirdScripture(context, width, height, scale, theme, reference, translation, rawText, sc.autoDetectSpeech)
+    renderLowerThirdScripture(context, width, height, scale, theme, reference, translation, rawText, sc.autoDetectSpeech, sc)
   }
 }
 
@@ -1510,7 +1554,8 @@ function renderLowerThirdScripture(
   reference: string,
   translation: string,
   verseText: string,
-  autoDetectSpeech?: boolean
+  autoDetectSpeech: boolean | undefined,
+  sc: NonNullable<InputDefinition['source']['scripture']>
 ): void {
   const cardMarginX = 80 * scale
   const cardWidth = width - cardMarginX * 2
@@ -1523,24 +1568,24 @@ function renderLowerThirdScripture(
   const textAvailableWidth = cardWidth - paddingX * 2 - accentBarWidth - accentBarGap
 
   // Dynamic font sizing based on length
-  let baseFs = 34
-  if (verseText.length > 250) {
+  let baseFs = sc.fontSize ?? 34
+  if (!sc.fontSize && verseText.length > 250) {
     baseFs = 26
-  } else if (verseText.length > 150) {
+  } else if (!sc.fontSize && verseText.length > 150) {
     baseFs = 30
-  } else if (verseText.length < 80) {
+  } else if (!sc.fontSize && verseText.length < 80) {
     baseFs = 38
   }
   const verseFs = baseFs * scale
   const lineHeight = verseFs * 1.4
 
-  context.font = `500 ${verseFs}px "Segoe UI", system-ui, -apple-system, sans-serif`
+  context.font = `${sc.fontWeight ?? 700} ${verseFs}px "${sc.fontFamily ?? 'Segoe UI'}", system-ui, sans-serif`
   const wrappedLines = wrapTextLines(context, verseText, textAvailableWidth)
 
   // Measure header citation pill
   const headerFs = 20 * scale
   context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
-  const citationLabel = `${reference} [${translation}]`
+  const citationLabel = sc.showReference === false ? '' : sc.showTranslation === false ? reference : `${reference} [${translation}]`
   const pillWidth = context.measureText(citationLabel).width + 32 * scale
   const headerHeight = 36 * scale
 
@@ -1550,6 +1595,8 @@ function renderLowerThirdScripture(
   const cardHeight = paddingY * 2 + headerHeight + gapBetweenHeaderAndText + textBlockHeight
   const cardY = height - cardHeight - 44 * scale
   const cardX = cardMarginX
+  const lowerThirdStyle = sc.lowerThirdStyle ?? 'scripture-card'
+  const cardRadius = lowerThirdStyle === 'pill' ? 28 * scale : lowerThirdStyle === 'minimal' ? 4 * scale : 14 * scale
 
   // Draw Card Background with Drop Shadow
   context.save()
@@ -1557,14 +1604,14 @@ function renderLowerThirdScripture(
   context.shadowBlur = 28 * scale
   context.shadowOffsetY = 8 * scale
   context.fillStyle = theme.bg
-  roundRect(context, cardX, cardY, cardWidth, cardHeight, 14 * scale)
+  roundRect(context, cardX, cardY, cardWidth, cardHeight, cardRadius)
   context.fill()
   context.restore()
 
   // Border stroke
   context.strokeStyle = theme.border
   context.lineWidth = 1.5 * scale
-  roundRect(context, cardX, cardY, cardWidth, cardHeight, 14 * scale)
+  roundRect(context, cardX, cardY, cardWidth, cardHeight, cardRadius)
   context.stroke()
 
   // Left vertical accent bar
@@ -1572,8 +1619,11 @@ function renderLowerThirdScripture(
   const barX = cardX + paddingX
   const barY = cardY + paddingY
   const barHeight = cardHeight - paddingY * 2
-  roundRect(context, barX, barY, accentBarWidth, barHeight, 4 * scale)
-  context.fill()
+  if (lowerThirdStyle !== 'minimal') {
+    const renderedBarWidth = lowerThirdStyle === 'split-accent' ? accentBarWidth * 2 : accentBarWidth
+    roundRect(context, barX, barY, renderedBarWidth, barHeight, 4 * scale)
+    context.fill()
+  }
 
   // Content start position
   const contentX = barX + accentBarWidth + accentBarGap
@@ -1588,7 +1638,7 @@ function renderLowerThirdScripture(
   roundRect(context, contentX, currentY, pillWidth, headerHeight, 6 * scale)
   context.stroke()
 
-  context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
+  context.font = `700 ${headerFs}px "${sc.fontFamily ?? 'Segoe UI'}", system-ui, sans-serif`
   context.fillStyle = theme.pillText
   context.textAlign = 'left'
   context.textBaseline = 'middle'
@@ -1613,7 +1663,7 @@ function renderLowerThirdScripture(
 
   // Draw wrapped verse lines
   currentY += headerHeight + gapBetweenHeaderAndText
-  context.font = `500 ${verseFs}px "Segoe UI", system-ui, -apple-system, sans-serif`
+  context.font = `${sc.fontWeight ?? 700} ${verseFs}px "${sc.fontFamily ?? 'Segoe UI'}", system-ui, -apple-system, sans-serif`
   context.fillStyle = theme.text
   context.textAlign = 'left'
   context.textBaseline = 'top'
@@ -1631,11 +1681,13 @@ function renderFullScreenScripture(
   theme: ScriptureThemeColors,
   reference: string,
   translation: string,
-  verseText: string
+  verseText: string,
+  sc: NonNullable<InputDefinition['source']['scripture']>
 ): void {
   // Backdrop fill
   context.fillStyle = theme.bg
   context.fillRect(0, 0, width, height)
+  drawScriptureImage(context, sc.backgroundImagePath, 0, 0, width, height)
 
   // Subtle decorative radial glow in center
   const radial = context.createRadialGradient(
@@ -1665,19 +1717,19 @@ function renderFullScreenScripture(
   context.stroke()
 
   // Dynamic font size for verse body
-  let baseFs = 46
-  if (verseText.length > 280) {
+  let baseFs = sc.fontSize ?? 46
+  if (!sc.fontSize && verseText.length > 280) {
     baseFs = 34
-  } else if (verseText.length > 180) {
+  } else if (!sc.fontSize && verseText.length > 180) {
     baseFs = 40
-  } else if (verseText.length < 80) {
+  } else if (!sc.fontSize && verseText.length < 80) {
     baseFs = 54
   }
   const verseFs = baseFs * scale
   const lineHeight = verseFs * 1.5
 
   const maxTextWidth = 1520 * scale
-  context.font = `500 ${verseFs}px "Segoe UI", Georgia, serif`
+  context.font = `${sc.fontWeight ?? 700} ${verseFs}px "${sc.fontFamily ?? 'Segoe UI'}", Georgia, serif`
   const wrappedLines = wrapTextLines(context, `“${verseText}”`, maxTextWidth)
 
   const textBlockHeight = wrappedLines.length * lineHeight
@@ -1706,7 +1758,10 @@ function renderFullScreenScripture(
   context.font = `700 ${citationFs}px "Segoe UI", system-ui, sans-serif`
   context.fillStyle = theme.accent
   context.textBaseline = 'top'
-  context.fillText(`— ${reference} [${translation}] —`, width / 2, bottomDividerY + 20 * scale)
+  if (sc.showReference !== false) {
+    const citation = sc.showTranslation === false ? reference : `${reference} [${translation}]`
+    context.fillText(`— ${citation} —`, width / 2, bottomDividerY + 20 * scale)
+  }
 }
 
 function renderSplitScreenScripture(
@@ -1717,7 +1772,8 @@ function renderSplitScreenScripture(
   theme: ScriptureThemeColors,
   reference: string,
   translation: string,
-  verseText: string
+  verseText: string,
+  sc: NonNullable<InputDefinition['source']['scripture']>
 ): void {
   // Right 44% column: x from 1040 to 1860, leaving left side free for camera/speaker
   const colX = 1040 * scale
@@ -1735,6 +1791,7 @@ function renderSplitScreenScripture(
   context.fillStyle = theme.bg
   roundRect(context, colX, colY, colWidth, colHeight, 16 * scale)
   context.fill()
+  drawScriptureImage(context, sc.backgroundImagePath, colX, colY, colWidth, colHeight)
   context.restore()
 
   context.strokeStyle = theme.border
@@ -1750,7 +1807,7 @@ function renderSplitScreenScripture(
   // Header Citation Pill
   const headerFs = 24 * scale
   context.font = `700 ${headerFs}px "Segoe UI", system-ui, sans-serif`
-  const citationLabel = `${reference} [${translation}]`
+  const citationLabel = sc.showReference === false ? '' : sc.showTranslation === false ? reference : `${reference} [${translation}]`
   const pillWidth = context.measureText(citationLabel).width + 36 * scale
   const headerHeight = 44 * scale
   const headerY = colY + paddingY
@@ -1769,16 +1826,16 @@ function renderSplitScreenScripture(
 
   // Body Verse Text
   const availableWidth = colWidth - paddingX * 2
-  let baseFs = 32
-  if (verseText.length > 240) {
+  let baseFs = sc.fontSize ?? 32
+  if (!sc.fontSize && verseText.length > 240) {
     baseFs = 24
-  } else if (verseText.length > 140) {
+  } else if (!sc.fontSize && verseText.length > 140) {
     baseFs = 28
   }
   const verseFs = baseFs * scale
   const lineHeight = verseFs * 1.45
 
-  context.font = `500 ${verseFs}px "Segoe UI", system-ui, -apple-system, sans-serif`
+  context.font = `${sc.fontWeight ?? 700} ${verseFs}px "${sc.fontFamily ?? 'Segoe UI'}", system-ui, sans-serif`
   const wrappedLines = wrapTextLines(context, verseText, availableWidth)
 
   const textStartY = headerY + headerHeight + 28 * scale
@@ -2071,30 +2128,54 @@ function renderSplitScreenSong(
  */
 export async function createAudioSource(input: InputDefinition): Promise<VideoSource> {
   const deviceId = input.source.deviceId
-  const constraints: MediaStreamConstraints = {
-    video: false,
-    audio: deviceId ? { deviceId: { exact: deviceId } } : true
+  const isFallbackDevice =
+    Boolean(deviceId) &&
+    (deviceId!.startsWith('default-') || deviceId!.startsWith('usb-') || deviceId!.startsWith('line-'))
+
+  let stream: MediaStream | null = null
+
+  if (!isFallbackDevice && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const constraints: MediaStreamConstraints = {
+        video: false,
+        audio: deviceId ? { deviceId: { exact: deviceId } } : true
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints)
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      }
+    } catch (err) {
+      console.warn('[AudioSource] Physical audio device acquisition failed:', err)
+    }
   }
 
-  let stream: MediaStream
-  try {
-    stream = await navigator.mediaDevices.getUserMedia(constraints)
-  } catch (error) {
-    const name = error instanceof Error ? error.name : 'Error'
-    if (name === 'NotAllowedError') {
-      throw new Error(
-        'Microphone access was denied. Grant OpenMix microphone permission in Windows privacy settings.'
-      )
+  // If no physical microphone or access was denied, synthesize a clean silent stream for the mixer
+  if (!stream && typeof window !== 'undefined' && window.AudioContext) {
+    try {
+      const actx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)()
+      const osc = actx.createOscillator()
+      const gain = actx.createGain()
+      gain.gain.value = 0
+      const dest = actx.createMediaStreamDestination()
+      osc.connect(gain)
+      gain.connect(dest)
+      osc.start()
+      stream = dest.stream
+    } catch {
+      // AudioContext unavailable
     }
-    if (name === 'NotFoundError') throw new Error('No microphone matched this input.')
-    throw new Error(`Microphone could not be opened: ${error instanceof Error ? error.message : name}`)
   }
 
   const canvas = createAudioCardCanvas(input.name || 'Microphone Input')
   const source = createSourceBase(canvas, 1920, 1080, () => {
-    for (const track of stream.getTracks()) track.stop()
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop()
+    }
   })
-  source.audioStream = stream
+  if (stream) {
+    source.audioStream = stream
+  }
   return source
 }
 

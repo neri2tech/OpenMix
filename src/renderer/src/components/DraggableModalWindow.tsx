@@ -2,6 +2,18 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconClose, IconMaximize, IconMinimize } from './icons/UntitledIcons'
 
+function OpenMixModalMark(): React.JSX.Element {
+  return (
+    <span className="openmix-modal-mark" aria-label="OpenMix">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <path d="M9 1 16 5v8l-7 4-7-4V5l7-4Z" fill="#168BFF" />
+        <path d="m9 3.1 4.7 2.7v5.4L9 13.9l-4.7-2.7V5.8L9 3.1Z" fill="#16D9E3" opacity=".9" />
+        <path d="m9 5.1 2.8 1.6v3.3L9 11.6l-2.8-1.6V6.7L9 5.1Z" fill="#0B1120" />
+      </svg>
+    </span>
+  )
+}
+
 export interface DraggableModalWindowProps {
   /** Title text shown in the header bar */
   title: ReactNode
@@ -317,7 +329,7 @@ export function DraggableModalWindow({
           title="Drag to reposition window anywhere on or off screen • Double-click to maximize"
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, userSelect: 'none', overflow: 'hidden' }}>
-            {titleIcon && <span style={{ display: 'flex', alignItems: 'center' }}>{titleIcon}</span>}
+            <span style={{ display: 'flex', alignItems: 'center' }}>{titleIcon ?? <OpenMixModalMark />}</span>
             <span className="vmix-modal-title" style={{ whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
               {title}
             </span>

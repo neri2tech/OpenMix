@@ -302,27 +302,28 @@ export class MediaEngine {
     if (!ffmpegPath) {
       throw new Error('ffmpeg was not found, so this file cannot be inspected for playback.')
     }
+    const cleanPath = (filePath || '').trim().replace(/^["']|["']$/g, '')
     let size = 0
     let mtimeMs = 0
     try {
-      const info = await stat(filePath)
+      const info = await stat(cleanPath)
       size = info.size
       mtimeMs = info.mtimeMs
     } catch {
-      throw new Error(`The media file could not be read: ${filePath}`)
+      throw new Error(`The media file could not be read: ${cleanPath}`)
     }
-    const cached = this.probes.get(filePath)
+    const cached = this.probes.get(cleanPath)
     if (cached && cached.size === size && cached.mtimeMs === mtimeMs) return cached.probe
 
     // Deduplicate in-flight probes so multiple inputs opening the same file don't spawn duplicate ffmpeg instances
-    const inFlight = this.inFlightProbes.get(filePath)
+    const inFlight = this.inFlightProbes.get(cleanPath)
     if (inFlight) return inFlight
 
     const probePromise = (async (): Promise<MediaProbeInfo> => {
       // Use constrained analyzeduration and probesize to probe fast headers in ~100ms instead of scanning gigabytes
       const result = await runCapture(
         ffmpegPath,
-        ['-hide_banner', '-analyzeduration', '2000000', '-probesize', '2000000', '-i', filePath],
+        ['-hide_banner', '-analyzeduration', '2000000', '-probesize', '2000000', '-i', cleanPath],
         15000
       )
       const probe = parseStreamInfo(`${result.stdout}\n${result.stderr}`)

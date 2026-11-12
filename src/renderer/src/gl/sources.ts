@@ -109,6 +109,16 @@ export class SourceRegistry {
     return [...this.sources.values()]
   }
 
+  /**
+   * Iterate the registered sources without allocating a snapshot array.
+   *
+   * The compositor walks the registry for every layer of every scene on every
+   * frame of every output, so the copy `entries()` makes is pure garbage.
+   */
+  forEachSource(callback: (entry: RegisteredSource) => void): void {
+    for (const entry of this.sources.values()) callback(entry)
+  }
+
   /** Inputs that failed to acquire, for the error strip in the UI. */
   failures(): Array<{ inputId: InputId; message: string }> {
     return this.entries()

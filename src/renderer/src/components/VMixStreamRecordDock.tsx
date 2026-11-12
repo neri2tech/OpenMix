@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
-import type { ProjectState } from '@shared/types'
+import { defaultStreamChannels, type ProjectState } from '@shared/types'
 import type { Action } from '../state/reducer'
-import { IconSettings } from './icons/UntitledIcons'
+import { IconSettings, IconClose } from './icons/UntitledIcons'
 import {
   getRecordStartedAt,
   getStreamStartedAt,
@@ -12,6 +12,8 @@ import {
 export interface VMixStreamRecordDockProps {
   state: ProjectState
   dispatch: React.Dispatch<Action>
+  width?: number
+  onClose?: () => void
   streamControls: {
     start: (channelId?: number) => Promise<void>
     stop: (channelId?: number) => Promise<void>
@@ -32,6 +34,8 @@ export interface VMixStreamRecordDockProps {
 export function VMixStreamRecordDock({
   state,
   dispatch,
+  width = 236,
+  onClose,
   streamControls,
   recordControls,
   onOpenStreamingSettings,
@@ -69,11 +73,7 @@ export function VMixStreamRecordDock({
     }
   }, [])
 
-  const streamChannels = state.streams ?? [
-    { id: 1, name: 'YouTube', url: '', key: '', enabled: true },
-    { id: 2, name: 'Facebook', url: '', key: '', enabled: false },
-    { id: 3, name: 'Custom RTMP', url: '', key: '', enabled: false }
-  ]
+  const streamChannels = state.streams ?? defaultStreamChannels(state.stream)
 
   const youtubeCh = streamChannels.find((c) => c.id === 1 || c.name.toLowerCase().includes('youtube')) || streamChannels[0]
   const facebookCh = streamChannels.find((c) => c.id === 2 || c.name.toLowerCase().includes('facebook')) || streamChannels[1]
@@ -100,10 +100,14 @@ export function VMixStreamRecordDock({
   }
 
   return (
-    <aside className="om-stream-record-dock" aria-label="Stream and Recording Production Control">
+    <aside
+      className="om-stream-record-dock"
+      style={{ width: `${width}px`, flex: `0 0 ${width}px` }}
+      aria-label="Stream and Recording Production Control"
+    >
       <div className="om-dock-header">
         <span className="om-dock-title">Stream & Record</span>
-        <div style={{ display: 'flex', gap: 2 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
           <button
             type="button"
             className="om-dock-gear-btn"
@@ -122,6 +126,17 @@ export function VMixStreamRecordDock({
           >
             <IconSettings size={12} />
           </button>
+          {onClose && (
+            <button
+              type="button"
+              className="om-dock-gear-btn om-dock-close-btn"
+              onClick={onClose}
+              title="Hide Stream & Record Dock"
+              aria-label="Hide Dock"
+            >
+              <IconClose size={12} />
+            </button>
+          )}
         </div>
       </div>
 

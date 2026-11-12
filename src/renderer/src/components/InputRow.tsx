@@ -3,7 +3,7 @@ import type { InputDefinition, InputKind, ProjectState } from '@shared/types'
 import { formatChord } from '@engine/shortcuts'
 import type { Action } from '../state/reducer'
 import { suggestInputName, nextOverlayChannel } from '../state/reducer'
-import type { Engine } from '../state/useEngine'
+import { useEngineMedia, type Engine } from '../state/useEngine'
 import { AddInputMenu } from './AddInputMenu'
 
 /**
@@ -95,7 +95,8 @@ function InputTile({
   onSelect: () => void
 }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const failure = engine.failures.get(input.id)
+  const { failures } = useEngineMedia(engine)
+  const failure = failures.get(input.id)
 
   const attach = useCallback(
     (node: HTMLCanvasElement | null) => {

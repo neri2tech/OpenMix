@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   defaultStreamChannels,
   type ProjectState,
-  type StreamChannelConfig
+  type StreamChannelConfig,
+  type StreamOverlayMode
 } from '@shared/types'
+import type { DestinationStatus, ProcessStatus } from '@shared/bridge'
 import type { Action } from '../state/reducer'
 import { DraggableModalWindow } from './DraggableModalWindow'
 import { IconSettings } from './icons/UntitledIcons'
@@ -59,10 +61,8 @@ export const STREAM_DESTINATIONS: { name: string; url: string }[] = [
   { name: 'Custom RTMP Server', url: '' },
   { name: 'Custom RTMPS Server (Secure)', url: 'rtmps://' },
   { name: 'SRT (Secure Reliable Transport)', url: 'srt://' },
-  { name: 'None', url: '' },
   { name: 'Castr', url: 'rtmp://live.castr.io/live' },
   { name: 'DaCast', url: 'rtmp://live.dacast.com/live' },
-  { name: 'DaCast API', url: 'rtmp://live.dacast.com/live' },
   { name: 'ESPxCloud', url: 'rtmp://live.espxcloud.com/live' },
   { name: 'Facebook Stream Key', url: 'rtmps://live-api-s.facebook.com:443/rtmp/' },
   { name: 'Facebook', url: 'rtmps://live-api-s.facebook.com:443/rtmp/' },
@@ -95,6 +95,12 @@ interface VMixStreamingSettingsModalProps {
   onStopStreaming?: (channelId?: number) => void
 }
 
+const OVERLAY_LABEL: Record<StreamOverlayMode, string> = {
+  with_overlays: 'With Overlays (Program)',
+  no_overlays: 'No Overlays (Clean Feed)',
+  both: 'Mixed (decide per channel)'
+}
+
 export function VMixStreamingSettingsModal({
   state,
   dispatch,
@@ -103,40 +109,48 @@ export function VMixStreamingSettingsModal({
   onStartStreaming,
   onStopStreaming
 }: VMixStreamingSettingsModalProps): React.JSX.Element {
-  // Profiles
-  const [profileName, setProfileName] = useState<string>('Default')
-  const [profileList, setProfileList] = useState<string[]>(['Default', 'Sunday Broadcast', 'Midweek Service'])
+  const channels: StreamChannelConfig[] = useMemo(
+    () => state.streams ?? defaultStreamChannels(state.stream),
+    [state.streams, state.stream]
+  )
+  const profiles = state.streamProfiles ?? []
 
-  // 1..5 Stream Channel tab
   const [activeTab, setActiveTab] = useState<number>(1)
-
-  // Channels draft copy
-  const [channels, setChannels] = useState<StreamChannelConfig[]>(() => {
-    return state.streams ?? defaultStreamChannels(state.stream)
-  })
-
+  const [profileName, setProfileName] = useState<string>(() => profiles[0]?.name ?? 'Default')
   const [showStreamKey, setShowStreamKey] = useState<boolean>(false)
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false)
   const [showCustomQuality, setShowCustomQuality] = useState<boolean>(false)
   const [statusLogOpen, setStatusLogOpen] = useState<boolean>(false)
+  const [statuses, setStatuses] = useState<DestinationStatus[]>([])
+  const [processLog, setProcessLog] = useState<ProcessStatus | null>(null)
+  const [profileDraft, setProfileDraft] = useState<string>('')
+  const [profileSaving, setProfileSaving] = useState<boolean>(false)
+  const [confirmDelete, setConfirmDelete] = useState<boolean>(false)
 
-  const cur = channels.find((c) => c.id === activeTab) ?? channels[0]!
+  const cur = channels.find((c) => c.id === activeTab) ?? channels[0] ?? defaultStreamChannels()[0]!
 
+  /**
+   * Write-through: every edit lands in the project immediately. Starting a
+   * stream therefore uses what the operator is looking at, not a stale draft
+   * that only existed inside this modal.
+   */
   const updateCurrent = (patch: Partial<StreamChannelConfig>): void => {
-    setChannels((prev) => prev.map((ch) => (ch.id === cur.id ? { ...ch, ...patch } : ch)))
+    dispatch({ type: 'stream/channelSet', channelId: cur.id, patch })
   }
 
   const handleDestinationChange = (destName: string): void => {
     const found = STREAM_DESTINATIONS.find((d) => d.name === destName)
     updateCurrent({
       destination: destName,
-      url: found?.url || cur.url
+      // Custom / SRT keep the URL the operator already typed.
+      url: found?.url ? found.url : cur.url
     })
   }
 
   const handleQualityPresetChange = (presetId: string): void => {
     if (presetId === 'custom') {
       setShowCustomQuality(true)
+      updateCurrent({ qualityPreset: 'custom' })
       return
     }
     const found = STREAM_QUALITY_PRESETS.find((p) => p.id === presetId)
@@ -152,31 +166,85 @@ export function VMixStreamingSettingsModal({
     })
   }
 
-  const handleSaveAndClose = (): void => {
-    for (const ch of channels) {
-      dispatch({
-        type: 'stream/channelSet',
-        channelId: ch.id,
-        patch: ch
-      })
+  const handleSaveProfile = (): void => {
+    const name = (profileDraft.trim() || profileName).trim()
+    if (!name) {
+      setProfileSaving(true)
+      return
     }
-    onClose()
+    setProfileName(name)
+    setProfileDraft('')
+    setProfileSaving(false)
+    dispatch({ type: 'stream/profileSave', profile: { name, channels } })
   }
 
-  const currentQualityPresetId =
-    cur.qualityPreset ||
-    STREAM_QUALITY_PRESETS.find(
-      (p) => p.videoBitrate === cur.videoBitrate && p.audioBitrate === cur.audioBitrate && p.width === cur.width
-    )?.id ||
-    '720p_1500k_128'
+  const handleLoadProfile = (name: string): void => {
+    setProfileName(name)
+    const profile = profiles.find((p) => p.name === name)
+    if (!profile) return
+    dispatch({ type: 'stream/channelsReplace', channels: profile.channels.map((c) => ({ ...c })) })
+  }
 
-  const enabledChannels = channels.filter((c) => c.enabled !== false && c.url.trim().length > 0)
-  const totalBitrateKbps = enabledChannels.reduce((sum, c) => sum + (c.videoBitrate || 4500) + (c.audioBitrate || 128), 0)
+  const handleDeleteProfile = (): void => {
+    if (!profiles.some((p) => p.name === profileName)) return
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      return
+    }
+    setConfirmDelete(false)
+    dispatch({ type: 'stream/profileDelete', name: profileName })
+    setProfileName(profiles.find((p) => p.name !== profileName)?.name ?? 'Default')
+  }
+
+  // Live status from the streaming hub (and the legacy streamer, if any).
+  useEffect(() => {
+    setConfirmDelete(false)
+  }, [activeTab, profileName])
+
+  useEffect(() => {
+    let cancelled = false
+    const poll = async (): Promise<void> => {
+      const all = await window.openmix.streamAllStatus().catch(() => [])
+      const ps = await window.openmix.streamStatus(activeTab).catch(() => null)
+      if (cancelled) return
+      setStatuses(Array.isArray(all) ? all : [])
+      setProcessLog(ps)
+    }
+    void poll()
+    const timer = window.setInterval(poll, 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeTab, isStreaming])
+
+  const currentQualityPresetId =
+    cur.qualityPreset ??
+    (STREAM_QUALITY_PRESETS.find(
+      (p) =>
+        p.videoBitrate === cur.videoBitrate &&
+        p.audioBitrate === cur.audioBitrate &&
+        p.width === cur.width &&
+        p.height === cur.height &&
+        (p.fps ?? undefined) === cur.fps
+    )?.id || 'custom')
+
+  const enabledChannels = channels.filter((c) => c.enabled !== false && (c.url ?? '').trim().length > 0)
+  const totalBitrateKbps = enabledChannels.reduce(
+    (sum, c) => sum + (c.videoBitrate || 4500) + (c.audioBitrate || 128),
+    0
+  )
   const totalBitrateMbps = Math.round((totalBitrateKbps / 1000) * 10) / 10
   const recommendedUploadMbps = Math.round(totalBitrateMbps * 1.5 * 10) / 10
 
   const sharedKey = `${cur.width ?? 1920}x${cur.height ?? 1080}:${cur.videoBitrate ?? 4500}`
-  const sharedCount = enabledChannels.filter((c) => `${c.width ?? 1920}x${c.height ?? 1080}:${c.videoBitrate ?? 4500}` === sharedKey).length
+  const sharedCount = enabledChannels.filter(
+    (c) => `${c.width ?? 1920}x${c.height ?? 1080}:${c.videoBitrate ?? 4500}` === sharedKey
+  ).length
+
+  const channelStatus = statuses.find((s) => s.channelId === cur.id)
+  const channelLive = isStreaming && (channelStatus?.status === 'streaming' || processLog?.state === 'running')
+  const globalOverlay: StreamOverlayMode = state.stream.overlayMode ?? 'with_overlays'
 
   return (
     <DraggableModalWindow
@@ -187,76 +255,121 @@ export function VMixStreamingSettingsModal({
         </div>
       }
       storageKey="vmix_streaming_settings_modal"
-      initialWidth={860}
-      initialHeight={620}
-      minWidth={680}
-      minHeight={500}
+      initialWidth={880}
+      initialHeight={680}
+      minWidth={700}
+      minHeight={540}
       onClose={onClose}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#181b22', color: '#e2e8f0', fontFamily: '"Segoe UI", system-ui, sans-serif', fontSize: 12 }}>
-        
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          height: '100%',
+          background: '#181b22',
+          color: '#e2e8f0',
+          fontFamily: '"Segoe UI", system-ui, sans-serif',
+          fontSize: 12
+        }}
+      >
         {/* Profile Row */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 18px', background: '#0e1218', borderBottom: '1px solid #283241' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '10px 18px',
+            background: '#0e1218',
+            borderBottom: '1px solid #283241'
+          }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontWeight: 600, color: '#94a3b8' }}>Profile:</span>
             <select
               className="vmix-select"
-              value={profileName}
-              onChange={(e) => setProfileName(e.target.value)}
-              style={{ width: 280, height: 26, background: '#1e2430', border: '1px solid #374151', color: '#f8fafc', padding: '0 8px', borderRadius: 3 }}
+              value={profiles.some((p) => p.name === profileName) ? profileName : (profiles[0]?.name ?? '')}
+              onChange={(e) => handleLoadProfile(e.target.value)}
+              style={{ width: 240, height: 26, background: '#1e2430', border: '1px solid #374151', color: '#f8fafc', padding: '0 8px', borderRadius: 3 }}
             >
-              {profileList.map((p) => (
-                <option key={p} value={p}>{p}</option>
+              {profiles.length === 0 && <option value="">No saved profiles</option>}
+              {profiles.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
               ))}
             </select>
           </div>
 
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {profileSaving ? (
+              <>
+                <input
+                  type="text"
+                  className="vmix-input"
+                  autoFocus
+                  value={profileDraft}
+                  placeholder="Profile name…"
+                  onChange={(e) => setProfileDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveProfile()
+                    if (e.key === 'Escape') setProfileSaving(false)
+                  }}
+                  style={{ width: 160, height: 24, background: '#1e2430', border: '1px solid #374151', color: '#f8fafc', padding: '0 6px', borderRadius: 3 }}
+                />
+                <button type="button" className="vmix-preset-btn" style={{ padding: '3px 10px', fontSize: 11 }} onClick={handleSaveProfile}>
+                  OK
+                </button>
+                <button
+                  type="button"
+                  className="vmix-preset-btn"
+                  style={{ padding: '3px 10px', fontSize: 11 }}
+                  onClick={() => setProfileSaving(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="vmix-preset-btn"
+                style={{ padding: '3px 12px', fontSize: 11 }}
+                onClick={() => setProfileSaving(true)}
+              >
+                Save Current
+              </button>
+            )}
             <button
               type="button"
               className="vmix-preset-btn"
+              disabled={profiles.length === 0}
               style={{ padding: '3px 12px', fontSize: 11 }}
-              onClick={() => {
-                const name = window.prompt('Enter new streaming profile name:', 'Sunday Service')
-                if (name && name.trim()) {
-                  setProfileList((prev) => [...prev, name.trim()])
-                  setProfileName(name.trim())
-                }
-              }}
+              onClick={handleDeleteProfile}
+              title={confirmDelete ? 'Click again to confirm' : 'Delete selected profile'}
             >
-              Add
-            </button>
-            <button
-              type="button"
-              className="vmix-preset-btn"
-              disabled={profileList.length <= 1}
-              style={{ padding: '3px 12px', fontSize: 11 }}
-              onClick={() => {
-                if (profileList.length > 1 && window.confirm(`Delete profile "${profileName}"?`)) {
-                  setProfileList((prev) => prev.filter((p) => p !== profileName))
-                  setProfileName(profileList[0]!)
-                }
-              }}
-            >
-              Delete
+              {confirmDelete ? 'Confirm?' : 'Delete'}
             </button>
           </div>
         </div>
 
-        {/* Channel Tabs: 1, 2, 3, 4, 5 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '10px 18px', background: '#12161f', borderBottom: '1px solid #222b39' }}>
+        {/* Channel Tabs */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '10px 18px',
+            background: '#12161f',
+            borderBottom: '1px solid #222b39'
+          }}
+        >
           {[1, 2, 3, 4, 5].map((chId) => {
             const ch = channels.find((c) => c.id === chId)
             const isSelected = activeTab === chId
             const isConfigured = Boolean(ch?.url && ch.url.trim().length > 0)
-            
-            // Tab styling: 1 is green, 2 & 3 blue, 4 & 5 dark / blue
-            const tabBg = isSelected
-              ? chId === 1 ? '#15803d' : '#1d4ed8'
-              : '#1f2937'
-            const tabBorder = isSelected
-              ? chId === 1 ? '#22c55e' : '#3b82f6'
-              : '#374151'
+            const live = statuses.find((s) => s.channelId === chId)?.status === 'streaming'
+
+            const tabBg = isSelected ? (chId === 1 ? '#15803d' : '#1d4ed8') : '#1f2937'
+            const tabBorder = isSelected ? (chId === 1 ? '#22c55e' : '#3b82f6') : '#374151'
 
             return (
               <button
@@ -279,7 +392,7 @@ export function VMixStreamingSettingsModal({
                   transition: 'all 0.15s ease'
                 }}
                 onClick={() => setActiveTab(chId)}
-                title={`Stream Destination ${chId}: ${ch?.name || 'Channel ' + chId}`}
+                title={`Stream Destination ${chId}: ${ch?.name || `Channel ${chId}`}${live ? ' (live)' : ''}`}
               >
                 <span>{chId}</span>
                 <span
@@ -287,7 +400,13 @@ export function VMixStreamingSettingsModal({
                     width: 7,
                     height: 7,
                     borderRadius: '50%',
-                    background: !ch?.enabled ? '#64748b' : isConfigured ? '#22c55e' : '#f59e0b',
+                    background: live
+                      ? '#f87171'
+                      : !ch?.enabled
+                        ? '#64748b'
+                        : isConfigured
+                          ? '#22c55e'
+                          : '#f59e0b',
                     display: 'inline-block'
                   }}
                 />
@@ -296,7 +415,9 @@ export function VMixStreamingSettingsModal({
           })}
 
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#f1f5f9', fontWeight: 600 }}>
+            <label
+              style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#f1f5f9', fontWeight: 600 }}
+            >
               <input
                 type="checkbox"
                 checked={cur.enabled}
@@ -310,14 +431,25 @@ export function VMixStreamingSettingsModal({
 
         {/* Main Settings Body */}
         <div style={{ flex: 1, padding: '16px 24px', overflowY: 'auto' }}>
-          
-          {/* Bandwidth Estimation & Encode-Once Bar */}
-          <div style={{ background: '#0e1422', border: '1px solid #1e293b', borderRadius: 4, padding: '8px 14px', marginBottom: 16 }}>
+          {/* Bandwidth + overlay */}
+          <div
+            style={{
+              background: '#0e1422',
+              border: '1px solid #1e293b',
+              borderRadius: 4,
+              padding: '8px 14px',
+              marginBottom: 16
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
               <div>
                 <strong style={{ color: '#f1f5f9' }}>Total Upload Bandwidth Required:</strong>{' '}
-                <span style={{ color: totalBitrateMbps > 15 ? '#f87171' : '#38bdf8', fontWeight: 600 }}>{totalBitrateMbps} Mbps</span>
-                <span style={{ color: '#94a3b8', fontSize: 11, marginLeft: 8 }}>(Recommended uplink: at least {recommendedUploadMbps} Mbps)</span>
+                <span style={{ color: totalBitrateMbps > 15 ? '#f87171' : '#38bdf8', fontWeight: 600 }}>
+                  {totalBitrateMbps} Mbps
+                </span>
+                <span style={{ color: '#94a3b8', fontSize: 11, marginLeft: 8 }}>
+                  (Recommended uplink: at least {recommendedUploadMbps} Mbps)
+                </span>
               </div>
               <span
                 className={`vmix-badge ${totalBitrateMbps > 20 ? 'vmix-badge--rec' : totalBitrateMbps > 10 ? 'vmix-badge--ftb' : 'vmix-badge--pgm'}`}
@@ -330,22 +462,61 @@ export function VMixStreamingSettingsModal({
             {sharedCount > 1 && (
               <div style={{ marginTop: 6, fontSize: 11, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span>⚡</span>
-                <span><strong>Encode Once Active:</strong> {sharedCount} destinations share a single hardware encoder process ({cur.width ?? 1920}×{cur.height ?? 1080} @ {cur.videoBitrate}k) via parallel fan-out.</span>
+                <span>
+                  <strong>Encode Once Active:</strong> {sharedCount} destinations share a single hardware
+                  encoder process ({cur.width ?? 1920}×{cur.height ?? 1080} @ {cur.videoBitrate}k) via parallel
+                  fan-out.
+                </span>
+              </div>
+            )}
+
+            <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10 }}>
+              <label style={{ color: '#cbd5e1', fontWeight: 500, minWidth: 110 }}>Stream Picture:</label>
+              <select
+                className="vmix-select"
+                value={globalOverlay}
+                onChange={(e) =>
+                  dispatch({
+                    type: 'stream/set',
+                    settings: { overlayMode: e.target.value as StreamOverlayMode }
+                  })
+                }
+                style={{ height: 26, background: '#10141c', border: '1px solid #2e384d', flex: 1 }}
+              >
+                <option value="with_overlays">{OVERLAY_LABEL.with_overlays}</option>
+                <option value="no_overlays">{OVERLAY_LABEL.no_overlays}</option>
+                <option value="both">{OVERLAY_LABEL.both}</option>
+              </select>
+              <span style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                Default for every destination. Per-channel override is in Advanced.
+              </span>
+            </div>
+            {globalOverlay === 'with_overlays' && (
+              <div style={{ marginTop: 4, fontSize: 10.5, color: '#4ade80' }}>
+                Live streams carry the Program picture including lower thirds, scoreboards, tickers and other
+                overlay channels.
+              </div>
+            )}
+            {globalOverlay === 'no_overlays' && (
+              <div style={{ marginTop: 4, fontSize: 10.5, color: '#f59e0b' }}>
+                Live streams carry the Clean Program feed (overlay channels stripped).
               </div>
             )}
           </div>
-          
+
           {/* Destination Row */}
           <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', alignItems: 'center', gap: 14, marginBottom: 14 }}>
             <label style={{ textAlign: 'right', color: '#cbd5e1', fontWeight: 500 }}>Destination:</label>
             <select
               className="vmix-select"
-              value={cur.destination || 'Custom RTMP Server'}
+              value={cur.destination || (cur.url ? 'Custom RTMP Server' : 'Custom RTMP Server')}
               onChange={(e) => handleDestinationChange(e.target.value)}
               style={{ height: 28, background: '#10141c', border: '1px solid #2e384d' }}
             >
               {STREAM_DESTINATIONS.map((d) => (
-                <option key={d.name} value={d.name}>{d.name}</option>
+                <option key={d.name} value={d.name}>
+                  {d.name}
+                </option>
               ))}
             </select>
           </div>
@@ -358,7 +529,7 @@ export function VMixStreamingSettingsModal({
               className="vmix-input"
               value={cur.url}
               onChange={(e) => updateCurrent({ url: e.target.value })}
-              placeholder="rtmp://... or rtmps://..."
+              placeholder="rtmp://... or rtmps://... or srt://..."
               style={{ height: 28, background: '#10141c', border: '1px solid #2e384d' }}
             />
           </div>
@@ -400,7 +571,18 @@ export function VMixStreamingSettingsModal({
 
           {/* Advanced Settings Drawer */}
           {showAdvanced && (
-            <div style={{ background: '#10141c', padding: 14, borderRadius: 6, border: '1px solid #283241', marginBottom: 18 }}>
+            <div
+              style={{
+                background: '#10141c',
+                padding: 14,
+                borderRadius: 6,
+                border: '1px solid #283241',
+                marginBottom: 18
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', marginBottom: 10 }}>
+                Advanced encoder settings — Channel {cur.id}
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div className="vmix-form-group">
                   <label>Keyframe Frequency (GOP Seconds)</label>
@@ -412,7 +594,9 @@ export function VMixStreamingSettingsModal({
                     value={cur.keyframeIntervalSec ?? 2}
                     onChange={(e) => updateCurrent({ keyframeIntervalSec: Number(e.target.value) })}
                   />
-                  <span style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>2 seconds standard for YouTube / Twitch / Facebook</span>
+                  <span style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
+                    2 seconds standard for YouTube / Twitch / Facebook
+                  </span>
                 </div>
                 <div className="vmix-form-group">
                   <label>Video Profile</label>
@@ -424,6 +608,75 @@ export function VMixStreamingSettingsModal({
                     <option value="baseline">Baseline (Low latency)</option>
                     <option value="main">Main (Universal standard)</option>
                     <option value="high">High (Maximum quality)</option>
+                  </select>
+                </div>
+                <div className="vmix-form-group">
+                  <label>Encoder Preset</label>
+                  <select
+                    className="vmix-select"
+                    value={cur.encoderPreset ?? 'veryfast'}
+                    onChange={(e) => updateCurrent({ encoderPreset: e.target.value })}
+                  >
+                    <option value="ultrafast">Ultrafast (lowest CPU)</option>
+                    <option value="superfast">Superfast</option>
+                    <option value="veryfast">Very Fast (recommended for live)</option>
+                    <option value="faster">Faster</option>
+                    <option value="fast">Fast</option>
+                    <option value="medium">Medium</option>
+                    <option value="slow">Slow (maximum quality)</option>
+                  </select>
+                </div>
+                <div className="vmix-form-group">
+                  <label>Audio</label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <select
+                      className="vmix-select"
+                      value={cur.audioCodec ?? 'aac'}
+                      onChange={(e) => updateCurrent({ audioCodec: e.target.value })}
+                      style={{ flex: 1 }}
+                    >
+                      <option value="aac">AAC (RTMP / FLV)</option>
+                      <option value="mp3">MP3</option>
+                      <option value="opus">Opus (SRT / WebM)</option>
+                    </select>
+                    <select
+                      className="vmix-select"
+                      value={cur.audioSampleRate ?? 48000}
+                      onChange={(e) => updateCurrent({ audioSampleRate: Number(e.target.value) })}
+                      style={{ flex: 1 }}
+                    >
+                      <option value={48000}>48 kHz</option>
+                      <option value={44100}>44.1 kHz</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="vmix-form-group">
+                  <label>Frame Rate</label>
+                  <select
+                    className="vmix-select"
+                    value={cur.fps ?? ''}
+                    onChange={(e) => updateCurrent({ fps: e.target.value ? Number(e.target.value) : undefined })}
+                  >
+                    <option value="">Match Project Output</option>
+                    <option value={24}>24 fps</option>
+                    <option value={30}>30 fps</option>
+                    <option value={60}>60 fps</option>
+                  </select>
+                </div>
+                <div className="vmix-form-group">
+                  <label>Picture for this destination</label>
+                  <select
+                    className="vmix-select"
+                    value={cur.overlayMode ?? ''}
+                    onChange={(e) =>
+                      updateCurrent({
+                        overlayMode: (e.target.value || undefined) as StreamOverlayMode | undefined
+                      })
+                    }
+                  >
+                    <option value="">Inherit global ({OVERLAY_LABEL[globalOverlay]})</option>
+                    <option value="with_overlays">{OVERLAY_LABEL.with_overlays}</option>
+                    <option value="no_overlays">{OVERLAY_LABEL.no_overlays}</option>
                   </select>
                 </div>
               </div>
@@ -441,7 +694,9 @@ export function VMixStreamingSettingsModal({
                 style={{ flex: 1, height: 28, background: '#10141c', border: '1px solid #2e384d' }}
               >
                 {STREAM_QUALITY_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>{p.label}</option>
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
                 ))}
                 <option value="custom">Custom Quality...</option>
               </select>
@@ -459,7 +714,15 @@ export function VMixStreamingSettingsModal({
 
           {/* Custom Quality Drawer */}
           {showCustomQuality && (
-            <div style={{ background: '#10141c', padding: 14, borderRadius: 6, border: '1px solid #283241', marginBottom: 18 }}>
+            <div
+              style={{
+                background: '#10141c',
+                padding: 14,
+                borderRadius: 6,
+                border: '1px solid #283241',
+                marginBottom: 18
+              }}
+            >
               <div style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', marginBottom: 10 }}>
                 Custom Quality Settings for Channel {cur.id}
               </div>
@@ -480,6 +743,9 @@ export function VMixStreamingSettingsModal({
                       onChange={(e) => updateCurrent({ height: Number(e.target.value) })}
                     />
                   </div>
+                  <span style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
+                    Empty / 0 = match Program output
+                  </span>
                 </div>
                 <div className="vmix-form-group">
                   <label>Video Bitrate (kbps)</label>
@@ -526,36 +792,83 @@ export function VMixStreamingSettingsModal({
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#e2e8f0', fontSize: 12 }}>
                 <input
                   type="checkbox"
-                  checked={cur.useHardwareEncoder ?? false}
+                  checked={cur.useHardwareEncoder ?? true}
                   onChange={(e) => updateCurrent({ useHardwareEncoder: e.target.checked })}
                   style={{ cursor: 'pointer' }}
                 />
                 <span>Use Hardware Encoder</span>
               </label>
+              <span style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                Auto-detects NVENC / QuickSync / VideoToolbox / VAAPI / AMF. Off = software libx264.
+              </span>
             </div>
           </div>
+
+          {/* View Status Log Modal if open */}
+          {statusLogOpen && (
+            <div
+              style={{
+                background: '#0a0d14',
+                borderTop: '1px solid #283241',
+                padding: 12,
+                maxHeight: 160,
+                overflowY: 'auto',
+                fontFamily: 'monospace',
+                fontSize: 11
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: '#38bdf8', marginBottom: 6 }}>
+                <span>Streaming Engine Status (Channel {cur.id})</span>
+                <button
+                  type="button"
+                  className="vmix-preset-btn"
+                  style={{ padding: '0 6px' }}
+                  onClick={() => setStatusLogOpen(false)}
+                >
+                  Close
+                </button>
+              </div>
+              <div style={{ color: channelLive ? '#22c55e' : '#94a3b8', marginBottom: 6 }}>
+                {channelLive
+                  ? `● Stream Live — ${cur.destination || 'RTMP'} @ ${cur.videoBitrate}kbps / ${cur.audioBitrate}kbps · ${(cur.overlayMode ?? globalOverlay) === 'no_overlays' ? 'Clean' : 'Program+Overlays'}`
+                  : '○ Stream Idle. Ready to broadcast.'}
+                {channelStatus?.error ? ` — ${channelStatus.error}` : ''}
+              </div>
+              {(processLog?.log ?? []).slice(-12).map((line, i) => (
+                <div key={i} style={{ color: '#cbd5e1', whiteSpace: 'pre-wrap' }}>
+                  {line}
+                </div>
+              ))}
+              {(processLog?.log?.length ?? 0) === 0 && (
+                <div style={{ color: '#475569' }}>No encoder output yet.</div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* View Status Log Modal if open */}
-        {statusLogOpen && (
-          <div style={{ background: '#0a0d14', borderTop: '1px solid #283241', padding: 12, maxHeight: 120, overflowY: 'auto', fontFamily: 'monospace', fontSize: 11 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', color: '#38bdf8', marginBottom: 6 }}>
-              <span>Streaming Engine Status (Channel {cur.id})</span>
-              <button type="button" className="vmix-preset-btn" style={{ padding: '0 6px' }} onClick={() => setStatusLogOpen(false)}>Close</button>
-            </div>
-            <div style={{ color: cur.enabled && isStreaming ? '#22c55e' : '#94a3b8' }}>
-              {isStreaming ? `● Stream Live — Pushing ${cur.videoBitrate}kbps video / ${cur.audioBitrate}kbps audio to ${cur.destination || 'RTMP'}` : '○ Stream Idle. Ready to broadcast.'}
-            </div>
-          </div>
-        )}
-
-        {/* Footer Action Buttons: Start All, Start Channel, View Status, Save and Close */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 20px', background: '#12161f', borderTop: '1px solid #283241' }}>
+        {/* Footer Action Buttons */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '12px 20px',
+            background: '#12161f',
+            borderTop: '1px solid #283241'
+          }}
+        >
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
               className={`vmix-dialog-btn ${isStreaming ? 'vmix-dialog-btn--ok' : ''}`}
-              style={{ minWidth: 100, height: 30, fontWeight: 700, background: isStreaming ? '#ef4444' : '#22c55e', color: '#ffffff', border: 'none' }}
+              style={{
+                minWidth: 100,
+                height: 30,
+                fontWeight: 700,
+                background: isStreaming ? '#ef4444' : '#22c55e',
+                color: '#ffffff',
+                border: 'none'
+              }}
               onClick={() => {
                 if (isStreaming) onStopStreaming?.()
                 else onStartStreaming?.()
@@ -589,7 +902,7 @@ export function VMixStreamingSettingsModal({
               type="button"
               className="vmix-dialog-btn vmix-dialog-btn--ok"
               style={{ minWidth: 120, height: 30, fontWeight: 600 }}
-              onClick={handleSaveAndClose}
+              onClick={onClose}
             >
               Save and Close
             </button>

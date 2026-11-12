@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { defaultStreamChannels, type ProjectState, type RecordOverlayMode, type RecordSettings } from '@shared/types'
+import {
+  defaultStreamChannels,
+  type ProjectState,
+  type RecordOverlayMode,
+  type RecordSettings,
+  type StreamChannelConfig,
+  type StreamOverlayMode
+} from '@shared/types'
 import type { EncoderInfo } from '@shared/bridge'
 import { formatChord } from '@engine/shortcuts'
 import type { Engine } from '../state/useEngine'
@@ -17,6 +24,7 @@ import {
   IconCamera
 } from './icons/UntitledIcons'
 import { notify } from './VMixNotificationToast'
+import { VMixStatusBar } from './VMixStatusBar'
 
 interface RunState {
   running: boolean
@@ -64,6 +72,9 @@ export function VMixBottomBar({
   const masterRecorderRef = useRef<ProgramRecorder | null>(null)
   const cleanRecorderRef = useRef<ProgramRecorder | null>(null)
   const streamRecordersRef = useRef<Map<number, ProgramRecorder>>(new Map())
+  /** One MediaRecorder per captured picture. Channels on the same feed share it. */
+  const streamFeedRecordersRef = useRef<Map<'program' | 'clean', ProgramRecorder>>(new Map())
+  const streamChannelFeedsRef = useRef<Map<number, 'program' | 'clean'>>(new Map())
   // MultiCorder writes a parallel "ISO" copy of the program stream at high
   // quality into a dedicated multicorder subfolder so editors can re-cut
   // the broadcast without re-encoding the master record.
@@ -212,11 +223,27 @@ export function VMixBottomBar({
         }
       } else if (kind === 'stream') {
         const chId = typeof id === 'number' ? id : parseInt(String(id), 10) || 1
-        const rec = streamRecordersRef.current.get(chId)
-        if (rec) {
-          rec.stop().catch(() => undefined)
-          streamRecordersRef.current.delete(chId)
+        const feed = streamChannelFeedsRef.current.get(chId)
+        streamRecordersRef.current.delete(chId)
+        streamChannelFeedsRef.current.delete(chId)
+
+        // A shared feed recorder must keep running while another destination
+        // still needs that picture. Stop it only when this was the last one.
+        const stillNeedsFeed = Array.from(streamChannelFeedsRef.current.values()).some(
+          (f) => f === feed
+        )
+        if (feed && !stillNeedsFeed) {
+          const rec = streamFeedRecordersRef.current.get(feed)
+          if (rec) {
+            void rec
+              .stop()
+              .catch(() => undefined)
+              .finally(() => {
+                streamFeedRecordersRef.current.delete(feed)
+              })
+          }
         }
+
         setActiveStreamChannels(Array.from(streamRecordersRef.current.keys()))
         if (streamRecordersRef.current.size === 0) {
           setStreamActive(false)
@@ -579,6 +606,21 @@ export function VMixBottomBar({
     await window.openmix.recordStop('multicorder').catch(() => undefined)
   }, [])
 
+  /**
+   * Program (with overlays) is the broadcast default. A channel opts into the
+   * clean feed only when it (or the global default) asks for `no_overlays`.
+   * One RTMP destination carries one picture, so a channel-level `both` is
+   * treated as Program; `both` on the global default just means mixed channels
+   * are allowed and both canvases stay live.
+   */
+  const resolveStreamFeed = (
+    ch: StreamChannelConfig,
+    globalMode: StreamOverlayMode
+  ): 'program' | 'clean' => {
+    const mode = ch.overlayMode ?? globalMode
+    return mode === 'no_overlays' ? 'clean' : 'program'
+  }
+
   const startStreaming = useCallback(
     async (targetChannelId?: number) => {
       // If targetChannelId is specified, check if that specific channel is already running
@@ -595,12 +637,10 @@ export function VMixBottomBar({
           await audioTarget.resume().catch(() => undefined)
         }
 
-        const stream = captureStream(engine.getProgramCanvas())
-        if (!stream) throw new Error('Program output is not ready yet.')
-
         const plan = planRecorder()
         const current = stateRef.current
         const preferredEncoder = encoders?.preferred ?? 'libx264'
+        const globalOverlay: StreamOverlayMode = current.stream.overlayMode ?? 'with_overlays'
 
         // Channels 1..5 from current.streams or fallback
         const allChannels = current.streams ?? defaultStreamChannels(current.stream)
@@ -636,55 +676,99 @@ export function VMixBottomBar({
           throw new Error(msg)
         }
 
-        const activeIds = [...Array.from(streamRecordersRef.current.keys())]
-
+        const feeds = new Set<'program' | 'clean'>()
         for (const ch of targetChannels) {
-          const start = await window.openmix.streamStart({
-            url: ch.url,
-            streamKey: ch.streamKey,
-            videoIsH264: plan.videoIsH264,
-            encoder: preferredEncoder,
-            videoBitrateKbps: ch.videoBitrate,
-            audioBitrateKbps: ch.audioBitrate,
-            channelId: ch.id,
-            width: ch.width,
-            height: ch.height,
-            fps: ch.fps,
-            videoCodec: ch.videoCodec,
-            encoderPreset: ch.encoderPreset,
-            keyframeIntervalSec: ch.keyframeIntervalSec,
-            audioCodec: ch.audioCodec,
-            audioSampleRate: ch.audioSampleRate,
-            useHardwareEncoder: ch.useHardwareEncoder,
-            profile: ch.profile
-          })
-          if (!start.ok) {
-            const errMsg = `Channel ${ch.id} (${ch.name}): ${start.error ?? 'Connection failed'}`
-            notify({
-              type: 'error',
-              title: 'Stream Connection Failed',
-              message: errMsg,
-              actionLabel: 'Stream Settings',
-              onAction: () => onOpenSettings('stream')
-            })
-            throw new Error(errMsg)
-          }
+          feeds.add(resolveStreamFeed(ch, globalOverlay))
+        }
 
+        // Program is the overlaid picture the operator sees on air. Clean is
+        // only captured when a destination actually asked for it.
+        const programStream = feeds.has('program') ? captureStream(engine.getProgramCanvas()) : null
+        if (feeds.has('program') && !programStream) {
+          throw new Error('Program output is not ready yet.')
+        }
+        const cleanStream = feeds.has('clean') ? captureStream(engine.getCleanCanvas()) : null
+        if (feeds.has('clean') && !cleanStream) {
+          throw new Error(
+            'Clean feed is still initialising. Try again in a moment, or set Overlay Mode to With Overlays.'
+          )
+        }
+
+        const requests = targetChannels.map((ch) => ({
+          url: ch.url,
+          streamKey: ch.streamKey,
+          videoIsH264: plan.videoIsH264,
+          encoder: preferredEncoder,
+          videoBitrateKbps: ch.videoBitrate,
+          audioBitrateKbps: ch.audioBitrate,
+          channelId: ch.id,
+          name: ch.name,
+          width: ch.width,
+          height: ch.height,
+          fps: ch.fps,
+          videoCodec: ch.videoCodec,
+          encoderPreset: ch.encoderPreset,
+          keyframeIntervalSec: ch.keyframeIntervalSec,
+          audioCodec: ch.audioCodec,
+          audioSampleRate: ch.audioSampleRate,
+          useHardwareEncoder: ch.useHardwareEncoder ?? true,
+          profile: ch.profile,
+          feed: resolveStreamFeed(ch, globalOverlay)
+        }))
+
+        // Destinations first, then the recorder: a MediaRecorder only carries
+        // its Matroska header in the first chunk, so every encoder in this
+        // batch has to already be listening on pipe:0.
+        const start = await window.openmix.streamStartMulti(requests)
+        if (!start.ok) {
+          const errMsg = start.error ?? 'Connection failed'
+          notify({
+            type: 'error',
+            title: 'Stream Connection Failed',
+            message: errMsg,
+            actionLabel: 'Stream Settings',
+            onAction: () => onOpenSettings('stream')
+          })
+          throw new Error(errMsg)
+        }
+
+        const startFeedRecorder = (
+          feed: 'program' | 'clean',
+          mediaStream: MediaStream,
+          channelsOnFeed: StreamChannelConfig[]
+        ): void => {
+          // Reuse a recorder that is already pushing this picture when the
+          // operator adds a second destination with the same overlay mode.
+          const existing = streamFeedRecordersRef.current.get(feed)
+          if (existing && existing.isRecording) {
+            for (const ch of channelsOnFeed) {
+              streamRecordersRef.current.set(ch.id, existing)
+              streamChannelFeedsRef.current.set(ch.id, feed)
+            }
+            return
+          }
+          const maxVideo = Math.max(...channelsOnFeed.map((c) => c.videoBitrate || 4500))
+          const maxAudio = Math.max(...channelsOnFeed.map((c) => c.audioBitrate || 160))
           const recorder = new ProgramRecorder()
           recorder.start({
-            stream,
-            videoBitsPerSecond: ch.videoBitrate * 1000,
-            audioBitsPerSecond: ch.audioBitrate * 1000,
-            onChunk: (chunk) => window.openmix.streamChunk(chunk, ch.id),
+            stream: mediaStream,
+            videoBitsPerSecond: maxVideo * 1000,
+            audioBitsPerSecond: maxAudio * 1000,
+            onChunk: (chunk) => window.openmix.streamChunk(chunk, feed),
             onError: (error) => {
-              console.error(`Stream channel ${ch.id} error:`, error)
+              console.error(`Stream ${feed} feed error:`, error)
               notify({
                 type: 'error',
-                title: `Stream Disconnected (Channel ${ch.id})`,
+                title: `Stream Disconnected (${feed === 'clean' ? 'Clean Feed' : 'Program'})`,
                 message: `Connection dropped: ${error.message}`
               })
-              void window.openmix.streamStop(ch.id)
-              streamRecordersRef.current.delete(ch.id)
+              for (const [id, chFeed] of streamChannelFeedsRef.current) {
+                if (chFeed !== feed) continue
+                void window.openmix.streamStop(id)
+                streamRecordersRef.current.delete(id)
+                streamChannelFeedsRef.current.delete(id)
+              }
+              streamFeedRecordersRef.current.delete(feed)
               const remaining = Array.from(streamRecordersRef.current.keys())
               setActiveStreamChannels(remaining)
               if (remaining.length === 0) {
@@ -693,20 +777,45 @@ export function VMixBottomBar({
               }
             }
           })
-          streamRecordersRef.current.set(ch.id, recorder)
-          if (!activeIds.includes(ch.id)) activeIds.push(ch.id)
+          streamFeedRecordersRef.current.set(feed, recorder)
+          for (const ch of channelsOnFeed) {
+            streamRecordersRef.current.set(ch.id, recorder)
+            streamChannelFeedsRef.current.set(ch.id, feed)
+          }
         }
 
+        if (programStream) {
+          startFeedRecorder(
+            'program',
+            programStream,
+            targetChannels.filter((ch) => resolveStreamFeed(ch, globalOverlay) === 'program')
+          )
+        }
+        if (cleanStream) {
+          startFeedRecorder(
+            'clean',
+            cleanStream,
+            targetChannels.filter((ch) => resolveStreamFeed(ch, globalOverlay) === 'clean')
+          )
+        }
+
+        const activeIds = [...Array.from(streamRecordersRef.current.keys())]
         setActiveStreamChannels(activeIds)
         setStream({ running: true, startedAt: Date.now() })
         setStreamActive(true)
 
+        const overlayNote =
+          feeds.has('clean') && feeds.has('program')
+            ? ' (mixed Program + Clean)'
+            : feeds.has('clean')
+              ? ' (Clean Feed, no overlays)'
+              : ' (Program with overlays)'
         notify({
           type: 'success',
           title: 'Streaming Live',
           message: targetChannelId
-            ? `Broadcasting live on Channel ${targetChannelId}.`
-            : `Broadcasting live to ${targetChannels.length} destination${targetChannels.length > 1 ? 's' : ''}.`
+            ? `Broadcasting live on Channel ${targetChannelId}${overlayNote}.`
+            : `Broadcasting live to ${targetChannels.length} destination${targetChannels.length > 1 ? 's' : ''}${overlayNote}.`
         })
       } catch (err) {
         if (streamRecordersRef.current.size === 0) {
@@ -725,12 +834,21 @@ export function VMixBottomBar({
     setBusy(true)
     try {
       if (targetChannelId) {
-        const rec = streamRecordersRef.current.get(targetChannelId)
-        if (rec) {
-          await rec.stop().catch(() => undefined)
-          streamRecordersRef.current.delete(targetChannelId)
-        }
+        streamRecordersRef.current.delete(targetChannelId)
+        const feed = streamChannelFeedsRef.current.get(targetChannelId)
+        streamChannelFeedsRef.current.delete(targetChannelId)
         await window.openmix.streamStop(targetChannelId).catch(() => undefined)
+
+        // Stop the shared feed recorder only when no live channel still needs it.
+        const remainingFeeds = new Set(streamChannelFeedsRef.current.values())
+        if (feed && !remainingFeeds.has(feed)) {
+          const rec = streamFeedRecordersRef.current.get(feed)
+          if (rec) {
+            await rec.stop().catch(() => undefined)
+            streamFeedRecordersRef.current.delete(feed)
+          }
+        }
+
         const remaining = Array.from(streamRecordersRef.current.keys())
         setActiveStreamChannels(remaining)
         if (remaining.length === 0) {
@@ -744,11 +862,16 @@ export function VMixBottomBar({
         })
       } else {
         setStreamActive(false)
-        const stops: Promise<any>[] = []
-        for (const [id, rec] of streamRecordersRef.current.entries()) {
-          stops.push(rec.stop().then(() => window.openmix.streamStop(id)))
+        const stops: Promise<unknown>[] = []
+        for (const rec of streamFeedRecordersRef.current.values()) {
+          stops.push(rec.stop().catch(() => undefined))
+        }
+        for (const id of streamRecordersRef.current.keys()) {
+          stops.push(window.openmix.streamStop(id).catch(() => undefined))
         }
         streamRecordersRef.current.clear()
+        streamFeedRecordersRef.current.clear()
+        streamChannelFeedsRef.current.clear()
         await Promise.all(stops)
         setActiveStreamChannels([])
         setStream({ running: false })
@@ -823,7 +946,13 @@ export function VMixBottomBar({
 
   const ffmpegMissing = encoders && !encoders.ffmpegPath
   const recMode = state.record.overlayMode ?? 'with_overlays'
-  const recordModeLabel = recMode === 'both' ? 'Dual' : recMode === 'no_overlays' ? 'Clean' : 'PGM'
+  const streamOverlay = state.stream.overlayMode ?? 'with_overlays'
+  const streamOverlayLabel =
+    streamOverlay === 'no_overlays'
+      ? 'Clean Feed (no overlays)'
+      : streamOverlay === 'both'
+        ? 'Mixed Program/Clean'
+        : 'Program with Overlays'
   const streamChannels = state.streams ?? defaultStreamChannels(state.stream)
   const enabledStreamCount = streamChannels.filter((c) => c.enabled && c.url.trim().length > 0).length || 1
 
@@ -879,7 +1008,7 @@ export function VMixBottomBar({
           >
             <IconRecord size={13} style={{ marginRight: 4, flexShrink: 0 }} />
             <span className="vmix-btn-label">
-              {record.running ? `REC (${formatTime(recordElapsed)})` : `Record [${recordModeLabel}]`}
+              {record.running ? `REC ${formatTime(recordElapsed)}` : 'Record'}
             </span>
             {record.running && <span className="vmix-rec-pill">REC</span>}
           </button>
@@ -920,14 +1049,14 @@ export function VMixBottomBar({
             title={
               stream.running && internetDown
                 ? `${formatChord('ctrl+s')} — Internet connection dropped. Stream is buffering / retrying.`
-                : `${formatChord('ctrl+s')} — Stream to ${enabledStreamCount} Destinations Simultaneously`
+                : `${formatChord('ctrl+s')} — Stream to ${enabledStreamCount} destination${enabledStreamCount === 1 ? '' : 's'} · ${streamOverlayLabel}`
             }
           >
             <IconRadio size={13} style={{ marginRight: 4, flexShrink: 0 }} />
             <span className="vmix-btn-label">
               {stream.running
-                ? `Stream (${formatTime(streamElapsed)})`
-                : `Stream [${enabledStreamCount} ch]`}
+                ? `Stream ${formatTime(streamElapsed)}`
+                : 'Stream'}
             </span>
             <span className={streamBadgeClass}>{streamBadge}</span>
             <span
@@ -1077,8 +1206,7 @@ export function VMixBottomBar({
           onClick={() => void takeOutputSnapshot()}
           title="Output Snapshot — capture the live program as a PNG into the snapshots folder"
         >
-          <IconCamera size={11} style={{ marginRight: 4 }} />
-          Snap
+          <IconCamera size={12} />
         </button>
         <button
           className="vmix-overlay-master-btn"
@@ -1121,6 +1249,8 @@ export function VMixBottomBar({
           </button>
         </div>
       </div>
+
+      <VMixStatusBar engine={engine} />
     </div>
   )
 }

@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom'
 import type { AudioChannelState, InputDefinition, ProjectState } from '@shared/types'
 import { OVERLAY_CHANNELS } from '@shared/types'
 import type { Action } from '../state/reducer'
-import type { Engine } from '../state/useEngine'
-import { recordInputSwitch, pushClosedInput } from '../state/inputHistory'
+import { useEngineMedia, type Engine } from '../state/useEngine'
+import { getInputUsageHistory, recordInputSwitch, recordInputUsage, pushClosedInput } from '../state/inputHistory'
 import {
   IconSettings,
   IconClose,
@@ -22,8 +22,10 @@ import {
   IconType,
   IconRecent,
   IconMic,
-  IconLayers
+  IconLayers,
+  IconStar
 } from './icons/UntitledIcons'
+import { isFavorite, toggleFavorite, subscribeFavorites } from '../state/favorites'
 import { BIBLE_CANON, getMaxChapters, getMaxVerses, getVerseText, parseReference } from '@engine/bible'
 
 export interface VMixInputCardProps {
@@ -62,11 +64,30 @@ function VMixInputCardComponent({
   onOpenSlideShowSettings
 }: VMixInputCardProps): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const failureMsg = failure ?? engine.failures.get(input.id)
+  const { failures } = useEngineMedia(engine)
+  const failureMsg = failure ?? failures.get(input.id)
   const [showVersePicker, setShowVersePicker] = useState(false)
   const [popoverCoords, setPopoverCoords] = useState<{ top: number; left: number } | null>(null)
   const verseBtnRef = useRef<HTMLButtonElement | null>(null)
   const [quickJumpText, setQuickJumpText] = useState('')
+  const [usageHistoryOpen, setUsageHistoryOpen] = useState(false)
+  const [, setUsageHistoryRevision] = useState(0)
+  const hasUsageHistory = input.kind === 'file' || input.kind === 'audio' || input.kind === 'image' || input.kind === 'photos'
+  const usageHistory = hasUsageHistory ? getInputUsageHistory(input.id) : []
+  const [, setFavTick] = useState(0)
+
+  useEffect(() => {
+    return subscribeFavorites(() => setFavTick((v) => v + 1))
+  }, [])
+
+  const recordUsage = (): void => {
+    if (hasUsageHistory) {
+      recordInputUsage({ id: input.id, name: input.name, kind: input.kind, source: input.source })
+      // The history is persisted outside React; bump this card so a switch is
+      // visible immediately without changing the reducer or engine lifecycle.
+      setUsageHistoryRevision((revision) => revision + 1)
+    }
+  }
 
   const attach = useCallback(
     (node: HTMLCanvasElement | null) => {
@@ -88,6 +109,7 @@ function VMixInputCardComponent({
 
   const handleCardClick = (): void => {
     recordInputSwitch(input.id)
+    recordUsage()
     const optClick = (typeof localStorage !== 'undefined' ? localStorage.getItem('openmix_opt_click_action') : null) || 'preview'
     if (optClick === 'cut') {
       dispatch({ type: 'layer/sendToProgram', inputId: input.id })
@@ -98,6 +120,7 @@ function VMixInputCardComponent({
 
   const handleCardDoubleClick = (): void => {
     recordInputSwitch(input.id)
+    recordUsage()
     const optDbl = (typeof localStorage !== 'undefined' ? localStorage.getItem('openmix_opt_dblclick_action') : null) || 'cut'
     if (optDbl === 'settings') {
       onOpenSettings(input.id)
@@ -109,6 +132,7 @@ function VMixInputCardComponent({
   const handlePreview = (e: React.MouseEvent): void => {
     e.stopPropagation()
     recordInputSwitch(input.id)
+    recordUsage()
     // Explicitly send input to Preview monitor
     dispatch({ type: 'layer/sendToPreview', inputId: input.id })
   }
@@ -116,6 +140,7 @@ function VMixInputCardComponent({
   const handleCut = (e: React.MouseEvent): void => {
     e.stopPropagation()
     recordInputSwitch(input.id)
+    recordUsage()
     // Explicitly cut input directly to Program monitor
     dispatch({ type: 'layer/sendToProgram', inputId: input.id })
   }
@@ -123,6 +148,7 @@ function VMixInputCardComponent({
   const handleQuickPlay = (e: React.MouseEvent): void => {
     e.stopPropagation()
     recordInputSwitch(input.id)
+    recordUsage()
     if (input.paused) {
       dispatch({ type: 'input/togglePause', inputId: input.id })
     }
@@ -358,6 +384,27 @@ function VMixInputCardComponent({
             </button>
           )}
           <button
+            type="button"
+            className={`vmix-card__header-cog vmix-card__header-fav ${isFavorite(`input:${input.id}`) ? 'is-favorited' : ''}`}
+            title={
+              isFavorite(`input:${input.id}`)
+                ? 'Favorited to Left Panel (Click to unpin)'
+                : 'Pin this input to Left Panel favorites'
+            }
+            onClick={(e) => {
+              e.stopPropagation()
+              toggleFavorite({
+                id: `input:${input.id}`,
+                type: 'project-input',
+                title: input.name || `Input ${index + 1}`,
+                refId: input.id,
+                badge: input.kind.toUpperCase()
+              })
+            }}
+          >
+            <IconStar size={12} filled={isFavorite(`input:${input.id}`)} />
+          </button>
+          <button
             className="vmix-card__header-cog"
             title="Input Settings (Right click for Menu)"
             onClick={(e) => {
@@ -461,6 +508,36 @@ function VMixInputCardComponent({
           </div>
         )}
       </div>
+
+      {hasUsageHistory && (
+        <div className="vmix-card__history">
+          <button
+            type="button"
+            className="vmix-card__history-toggle"
+            onClick={(e) => {
+              e.stopPropagation()
+              setUsageHistoryOpen((open) => !open)
+            }}
+            aria-expanded={usageHistoryOpen}
+          >
+            <IconRecent size={11} />
+            <span>{usageHistory.length ? `${usageHistory.length} recent source${usageHistory.length === 1 ? '' : 's'}` : 'Recent sources'}</span>
+            <span className="vmix-card__history-chevron">{usageHistoryOpen ? '▴' : '▾'}</span>
+          </button>
+          {usageHistoryOpen && (
+            <div className="vmix-card__history-list">
+              {usageHistory.length === 0 ? (
+                <span className="vmix-card__history-empty">No previous source used yet.</span>
+              ) : usageHistory.map((item) => (
+                <div className="vmix-card__history-item" key={item.id} title={item.name}>
+                  <span className="vmix-card__history-name">{item.name}</span>
+                  <time dateTime={new Date(item.addedAt).toISOString()}>{new Date(item.addedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Control Buttons: Row 1 */}
       <div className="vmix-card__btn-row vmix-card__btn-row--top">

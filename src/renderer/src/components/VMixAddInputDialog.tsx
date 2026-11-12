@@ -13,10 +13,12 @@ import {
 } from '../sources/sourceRegistry'
 import {
   GT_CATEGORIES,
+  getGtPresetsByCategory,
   findGtPreset,
   drawCheckerboard,
   drawGtBadge
 } from '../media/gtTitlePresets'
+import type { GtTabCategory } from '../media/gtTitlePresets'
 import { toFileUrl } from '../media/producers'
 import {
   ALL_BIBLE_BOOKS,
@@ -34,8 +36,10 @@ import {
   IconCheck,
   IconAlert,
   IconMic,
-  IconMonitor
+  IconMonitor,
+  IconStar
 } from './icons/UntitledIcons'
+import { isFavorite, toggleFavorite, subscribeFavorites } from '../state/favorites'
 
 export interface VMixAddInputDialogProps {
   state: ProjectState
@@ -47,6 +51,65 @@ export interface VMixAddInputDialogProps {
   initialKind?: InputKind
 }
 
+interface ChoiceGridOption {
+  value: string
+  label: string
+  meta?: string
+}
+
+function ChoiceGrid({
+  options,
+  value,
+  onChange,
+  emptyLabel = 'No choices available'
+}: {
+  options: ChoiceGridOption[]
+  value: string
+  onChange: (value: string) => void
+  emptyLabel?: string
+}): React.JSX.Element {
+  if (options.length === 0) {
+    return (
+      <div className="om-choice-grid om-choice-grid--empty">
+        <span>{emptyLabel}</span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="om-choice-grid" role="listbox" aria-label="Available input sources">
+      {options.map((option) => {
+        const selected = option.value === value
+        return (
+          <button
+            key={option.value || '__none__'}
+            type="button"
+            className={`om-choice-grid__item ${selected ? 'is-selected' : ''}`}
+            onClick={() => onChange(option.value)}
+            role="option"
+            aria-selected={selected}
+          >
+            <span className="om-choice-grid__indicator">{selected ? '✓' : '•'}</span>
+            <span className="om-choice-grid__copy">
+              <strong>{option.label}</strong>
+              {option.meta && <small>{option.meta}</small>}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+const BIBLE_TEMPLATE_OPTIONS = [
+  { id: 'full-sanctuary', label: 'Sanctuary', mode: 'full-screen' as const, accent: '#fbbf24', bg: 'linear-gradient(135deg,#160d3d,#34206f 55%,#0f4c74)' },
+  { id: 'full-midnight', label: 'Midnight', mode: 'full-screen' as const, accent: '#67e8f9', bg: 'linear-gradient(135deg,#07111f,#0b253b)' },
+  { id: 'lower-broadcast', label: 'Broadcast bar', mode: 'lower-third' as const, accent: '#f97316', bg: 'linear-gradient(135deg,#421313,#a63827)' },
+  { id: 'lower-pill', label: 'Soft pill', mode: 'lower-third' as const, accent: '#a7f3d0', bg: 'linear-gradient(135deg,#073b3a,#147d79)' },
+  { id: 'split-live', label: 'Live split', mode: 'split-screen' as const, accent: '#38bdf8', bg: 'linear-gradient(135deg,#111827,#1e3a5f)' },
+  { id: 'split-editorial', label: 'Editorial split', mode: 'split-screen' as const, accent: '#f0abfc', bg: 'linear-gradient(135deg,#3b0764,#701a75)' }
+] as const
+
 export function VMixAddInputDialog({
   state,
   dispatch,
@@ -56,15 +119,27 @@ export function VMixAddInputDialog({
   initialKind
 }: VMixAddInputDialogProps): React.JSX.Element {
   // ---------------------------------------------------------------- Navigation State
-  const defaultCategory = initialCategory || (initialKind === 'camera' ? 'camera' : 'camera')
+  const defaultCategory = initialCategory || (initialKind === 'camera' ? 'camera' : 'video')
   const [activeCategoryId, setActiveCategoryId] = useState<string>(defaultCategory)
   const [searchQuery, setSearchQuery] = useState('')
   const [name, setName] = useState('')
+  const [, setFavTick] = useState(0)
+
+  useEffect(() => {
+    if (initialCategory) {
+      setActiveCategoryId(initialCategory)
+    }
+  }, [initialCategory])
+
+  useEffect(() => {
+    return subscribeFavorites(() => setFavTick((v) => v + 1))
+  }, [])
 
   // ---------------------------------------------------------------- Hardware & System State
   const [devices, setDevices] = useState<MediaDeviceSummary[]>([])
   const [displays, setDisplays] = useState<DisplaySummary[]>([])
   const [ndiSources, setNdiSources] = useState<NdiSourceSummary[]>([])
+  const [ndiRefreshing, setNdiRefreshing] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   // ---------------------------------------------------------------- Form State per Category
@@ -158,6 +233,25 @@ export function VMixAddInputDialog({
   const [bibleVerse, setBibleVerse] = useState(16)
   const [bibleDisplayMode, setBibleDisplayMode] = useState<'lower-third' | 'full-screen' | 'split-screen'>('lower-third')
   const [bibleTheme, setBibleTheme] = useState<'sanctuary' | 'warm-gold' | 'modern-dark' | 'broadcast-blue'>('sanctuary')
+  const [bibleBackgroundPreset, setBibleBackgroundPreset] = useState<'nebula' | 'midnight' | 'emerald' | 'warm-paper' | 'royal'>('nebula')
+  const [bibleBackgroundImagePath, setBibleBackgroundImagePath] = useState('')
+  const [bibleBackgroundColor, setBibleBackgroundColor] = useState('#1e0c4c')
+  const [bibleAccentColor, setBibleAccentColor] = useState('#f59e0b')
+  const [bibleTextColor, setBibleTextColor] = useState('#ffffff')
+  const [bibleFontFamily, setBibleFontFamily] = useState('Segoe UI')
+  const [bibleFontWeight, setBibleFontWeight] = useState(700)
+  const [bibleFontSize, setBibleFontSize] = useState(0)
+  const [bibleShowReference, setBibleShowReference] = useState(true)
+  const [bibleShowTranslation, setBibleShowTranslation] = useState(true)
+  const [bibleLowerThirdStyle, setBibleLowerThirdStyle] = useState<'scripture-card' | 'broadcast-bar' | 'pill' | 'minimal' | 'split-accent'>('scripture-card')
+  const [bibleTemplateId, setBibleTemplateId] = useState('full-sanctuary')
+  const [bibleSplitInputId, setBibleSplitInputId] = useState('')
+  const [bibleSplitX, setBibleSplitX] = useState(58)
+  const [bibleSplitY, setBibleSplitY] = useState(50)
+  const [bibleSplitScale, setBibleSplitScale] = useState(100)
+  const [bibleSplitCrop, setBibleSplitCrop] = useState({ top: 0, right: 0, bottom: 0, left: 0 })
+  const [bibleBackgroundBytes, setBibleBackgroundBytes] = useState<number | null>(null)
+  const [bibleBackgroundWarning, setBibleBackgroundWarning] = useState('')
 
   // Song / Worship
   const [selectedHymn, setSelectedHymn] = useState(BUILTIN_WORSHIP_SONGS[0]?.title || 'Amazing Grace')
@@ -221,22 +315,76 @@ export function VMixAddInputDialog({
 
   // ---------------------------------------------------------------- Device Discovery Effect
   useEffect(() => {
+    let cancelled = false
+
     async function loadHardware() {
+      // 1. Direct WebRTC MediaDevices enumeration for real physical cameras, microphones & USB sound cards
+      try {
+        if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+          let rawDevs = await navigator.mediaDevices.enumerateDevices()
+          const needsPermission = rawDevs.some(
+            (d) => (d.kind === 'videoinput' || d.kind === 'audioinput') && !d.label
+          )
+          if (needsPermission && navigator.mediaDevices.getUserMedia) {
+            try {
+              const probeStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+              probeStream.getTracks().forEach((t) => t.stop())
+              rawDevs = await navigator.mediaDevices.enumerateDevices()
+            } catch {
+              // Permission prompt rejected or devices busy; continue with enumerated devices
+            }
+          }
+
+          if (cancelled) return
+
+          const realMedia: MediaDeviceSummary[] = rawDevs
+            .filter((d) => d.kind === 'videoinput' || d.kind === 'audioinput')
+            .map((d, idx) => ({
+              deviceId: d.deviceId,
+              label:
+                d.label ||
+                (d.kind === 'videoinput'
+                  ? `Integrated / USB Camera ${idx + 1}`
+                  : `Microphone / Sound Card ${idx + 1}`),
+              kind: d.kind as 'videoinput' | 'audioinput'
+            }))
+
+          const hasCameras = realMedia.some((d) => d.kind === 'videoinput')
+          const hasMics = realMedia.some((d) => d.kind === 'audioinput')
+
+          const fallbackDevices: MediaDeviceSummary[] = []
+          if (!hasCameras) {
+            fallbackDevices.push(
+              { deviceId: 'default-webcam', label: 'Default Integrated Camera / Webcam', kind: 'videoinput' },
+              { deviceId: 'usb-capture-card', label: 'USB HDMI Video Capture Device', kind: 'videoinput' },
+              { deviceId: 'virtual-cam', label: 'OpenMix Virtual Camera / Test Bars', kind: 'videoinput' }
+            )
+          }
+          if (!hasMics) {
+            fallbackDevices.push(
+              { deviceId: 'default-audio', label: 'Default Audio Input / Microphone', kind: 'audioinput' },
+              { deviceId: 'usb-soundcard', label: 'External USB Sound Card / Audio Interface', kind: 'audioinput' },
+              { deviceId: 'line-in', label: 'Line In / Stereo Mix (Internal Sound Card)', kind: 'audioinput' }
+            )
+          }
+
+          const combined = [...realMedia, ...fallbackDevices]
+          setDevices(combined)
+
+          const firstCam = combined.find((d) => d.kind === 'videoinput')
+          if (firstCam && !deviceId) setDeviceId(firstCam.deviceId)
+          const firstMic = combined.find((d) => d.kind === 'audioinput')
+          if (firstMic && !audioDeviceId) setAudioDeviceId(firstMic.deviceId)
+        }
+      } catch (err) {
+        console.warn('[AddInput] Failed to enumerate media devices:', err)
+      }
+
+      // 2. Main Process Display & Screen Capture discovery
       try {
         if (typeof window !== 'undefined' && window.openmix?.listDevices) {
           const listing = await window.openmix.listDevices()
-          const allDevs: MediaDeviceSummary[] = [
-            ...(listing.cameras || []),
-            ...(listing.microphones || [])
-          ]
-          setDevices(allDevs)
-          if (listing.cameras && listing.cameras.length > 0 && !deviceId) {
-            setDeviceId(listing.cameras[0].deviceId)
-          }
-          if (listing.microphones && listing.microphones.length > 0 && !audioDeviceId) {
-            setAudioDeviceId(listing.microphones[0].deviceId)
-          }
-          if (listing.screens && listing.screens.length > 0) {
+          if (!cancelled && listing.screens && listing.screens.length > 0) {
             setDisplays(listing.screens)
             if (!selectedDesktopSourceId) {
               setSelectedDesktopSourceId(listing.screens[0].id)
@@ -244,15 +392,18 @@ export function VMixAddInputDialog({
           }
         }
       } catch (err) {
-        console.warn('[AddInput] Failed to list devices:', err)
+        console.warn('[AddInput] Failed to list screen devices:', err)
       }
 
+      // 3. NDI Source discovery
       try {
         if (typeof window !== 'undefined' && window.openmix?.discoverNdiSources) {
           const sources = await window.openmix.discoverNdiSources()
-          setNdiSources(sources)
-          if (sources.length > 0 && !selectedNdiSource) {
-            setSelectedNdiSource(sources[0].name)
+          if (!cancelled) {
+            setNdiSources(sources)
+            if (sources.length > 0 && !selectedNdiSource) {
+              setSelectedNdiSource(sources[0].name)
+            }
           }
         }
       } catch {
@@ -260,9 +411,20 @@ export function VMixAddInputDialog({
       }
     }
 
-    loadHardware()
+    void loadHardware()
     setRecentItems(getRecentInputs())
     setUserPresets(getInputPresets())
+
+    // Listen for USB connection changes (plugged/unplugged mic or webcam)
+    const onDeviceChange = (): void => {
+      void loadHardware()
+    }
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange)
+
+    return () => {
+      cancelled = true
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange)
+    }
   }, [])
 
   // ---------------------------------------------------------------- Camera Stream Hook
@@ -472,6 +634,11 @@ export function VMixAddInputDialog({
     )
   }, [searchQuery])
 
+  const visibleGtPresets = useMemo(
+    () => getGtPresetsByCategory(selectedGtCategory as GtTabCategory),
+    [selectedGtCategory]
+  )
+
   // ---------------------------------------------------------------- Active Category Metadata
   const activeMeta = useMemo(() => getCategoryById(activeCategoryId), [activeCategoryId])
 
@@ -480,14 +647,21 @@ export function VMixAddInputDialog({
     const errors: string[] = []
     const warnings: string[] = []
 
+    if (activeCategoryId === 'bible' && bibleBackgroundBytes !== null) {
+      if (bibleBackgroundBytes > 8 * 1024 * 1024) errors.push('Bible background image must be 8 MB or smaller for fast preview.')
+      else if (bibleBackgroundBytes > 6 * 1024 * 1024) warnings.push('Large background image: keep it under 8 MB for smooth preview.')
+    }
+
     switch (activeCategoryId) {
       case 'camera':
-        if (!deviceId) errors.push('No video capture device selected.')
+        if (!deviceId && devices.filter((d) => d.kind === 'videoinput').length === 0) {
+          errors.push('No video capture device selected.')
+        }
         break
       case 'video':
       case 'audio-file':
       case 'image':
-        if (!filePath) errors.push('Please select a media file.')
+        if (!filePath.trim()) errors.push('Please select a media file.')
         break
       case 'photos':
         if (!photosFolderPath) errors.push('Please choose a photos directory.')
@@ -499,7 +673,9 @@ export function VMixAddInputDialog({
         if (!browserUrl.trim()) errors.push('Please enter a website URL.')
         break
       case 'audio':
-        if (!audioDeviceId) errors.push('No audio input interface selected.')
+        if (!audioDeviceId && devices.filter((d) => d.kind === 'audioinput').length === 0) {
+          errors.push('No audio input interface selected.')
+        }
         break
       case 'playlist':
         if (playlistItems.length === 0) errors.push('Playlist requires at least one media item.')
@@ -526,7 +702,8 @@ export function VMixAddInputDialog({
     audioDeviceId,
     playlistItems,
     delayInputId,
-    state.inputs.length
+    state.inputs.length,
+    bibleBackgroundBytes
   ])
 
   // ---------------------------------------------------------------- Add Input Handler
@@ -539,7 +716,7 @@ export function VMixAddInputDialog({
     switch (activeCategoryId) {
       case 'camera':
         effectiveKind = 'camera'
-        source.deviceId = deviceId || undefined
+        source.deviceId = deviceId || devices.find((d) => d.kind === 'videoinput')?.deviceId || 'default-webcam'
         break
 
       case 'ndi-desktop':
@@ -589,7 +766,7 @@ export function VMixAddInputDialog({
       case 'audio-file':
       case 'image':
         effectiveKind = activeCategoryId === 'image' ? 'image' : activeCategoryId === 'audio-file' ? 'audio' : 'file'
-        source.filePath = filePath
+        source.filePath = filePath.trim().replace(/^["']|["']$/g, '')
         break
 
       case 'photos':
@@ -662,7 +839,22 @@ export function VMixAddInputDialog({
           reference: `${bibleBook} ${bibleChapter}:${bibleVerse}`,
           verseText,
           displayMode: bibleDisplayMode,
-          theme: bibleTheme
+          theme: bibleTheme,
+          backgroundPreset: bibleBackgroundPreset,
+          backgroundImagePath: bibleBackgroundImagePath || undefined,
+          backgroundColor: bibleBackgroundColor || undefined,
+          accentColor: bibleAccentColor || undefined,
+          textColor: bibleTextColor || undefined,
+          fontFamily: bibleFontFamily,
+          fontWeight: bibleFontWeight,
+          fontSize: bibleFontSize || undefined,
+          showReference: bibleShowReference,
+          showTranslation: bibleShowTranslation,
+          lowerThirdStyle: bibleLowerThirdStyle,
+          templateId: bibleTemplateId,
+          splitInputId: bibleSplitInputId || undefined,
+          splitInputRect: { x: bibleSplitX / 100, y: bibleSplitY / 100, width: Math.min(0.8, 0.4 * (bibleSplitScale / 100)), height: Math.min(0.9, 0.72 * (bibleSplitScale / 100)) },
+          splitInputCrop: bibleSplitCrop
         }
         source.title = {
           text: verseText,
@@ -744,7 +936,7 @@ export function VMixAddInputDialog({
 
       case 'audio':
         effectiveKind = 'audio'
-        source.deviceId = audioDeviceId || undefined
+        source.deviceId = audioDeviceId || devices.find((d) => d.kind === 'audioinput')?.deviceId || 'default-audio'
         break
 
       case 'countdown':
@@ -757,12 +949,15 @@ export function VMixAddInputDialog({
         return
     }
 
+    const sanitizedFilePath = filePath.trim().replace(/^["']|["']$/g, '')
     const finalName =
       name.trim() ||
       (activeCategoryId === 'camera'
         ? devices.find((d) => d.deviceId === deviceId)?.label || 'Camera Input'
-        : activeCategoryId === 'video'
-          ? filePath.split(/[/\\]/).pop() || 'Video Clip'
+        : activeCategoryId === 'audio'
+          ? devices.find((d) => d.deviceId === audioDeviceId)?.label || 'Microphone / USB Sound Card'
+        : activeCategoryId === 'video' || activeCategoryId === 'audio-file' || activeCategoryId === 'image'
+          ? sanitizedFilePath.split(/[/\\]/).pop() || 'Media File'
           : activeCategoryId === 'multiview'
             ? `MultiView — ${mvTemplate.toUpperCase()}`
             : activeMeta.label)
@@ -822,6 +1017,25 @@ export function VMixAddInputDialog({
     bibleTranslation,
     bibleDisplayMode,
     bibleTheme,
+    bibleBackgroundPreset,
+    bibleBackgroundImagePath,
+    bibleBackgroundColor,
+    bibleAccentColor,
+    bibleTextColor,
+    bibleFontFamily,
+    bibleFontWeight,
+    bibleFontSize,
+    bibleShowReference,
+    bibleShowTranslation,
+    bibleLowerThirdStyle,
+    bibleTemplateId,
+    bibleSplitInputId,
+    bibleSplitX,
+    bibleSplitY,
+    bibleSplitScale,
+    bibleSplitCrop,
+    bibleBackgroundBytes,
+    bibleBackgroundWarning,
     songLyricsText,
     songTitle,
     songAuthor,
@@ -884,12 +1098,108 @@ export function VMixAddInputDialog({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose, handleAddInput, validation.valid])
 
+  // Floating draggable positioning
+  const [winPos, setWinPos] = useState<{ x: number; y: number } | null>(() => {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('openmix_window_add_input')
+        if (saved) {
+          const parsed = JSON.parse(saved)
+          if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+            return { x: parsed.x, y: parsed.y }
+          }
+        }
+      } catch {}
+    }
+    return null
+  })
+
+  // Center on mount if no position saved
+  useEffect(() => {
+    if (winPos === null && typeof window !== 'undefined') {
+      const w = Math.min(1280, Math.round(window.innerWidth * 0.92))
+      const h = Math.min(840, Math.round(window.innerHeight * 0.90))
+      const x = Math.max(10, Math.round((window.innerWidth - w) / 2))
+      const y = Math.max(10, Math.round((window.innerHeight - h) / 2))
+      setWinPos({ x, y })
+    }
+  }, [winPos])
+
+  const dragRef = useRef<{
+    startX: number
+    startY: number
+    originX: number
+    originY: number
+    pointerId: number
+  } | null>(null)
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return
+    const target = e.target as HTMLElement
+    if (target.closest('button') || target.closest('input') || target.closest('select') || target.closest('a')) {
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+    const currentX = winPos?.x ?? Math.max(10, Math.round((window.innerWidth - 1200) / 2))
+    const currentY = winPos?.y ?? Math.max(10, Math.round((window.innerHeight - 800) / 2))
+
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: currentX,
+      originY: currentY,
+      pointerId: e.pointerId
+    }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+
+  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return
+    const dx = e.clientX - dragRef.current.startX
+    const dy = e.clientY - dragRef.current.startY
+    setWinPos({
+      x: dragRef.current.originX + dx,
+      y: dragRef.current.originY + dy
+    })
+  }
+
+  const handleHeaderPointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (dragRef.current && dragRef.current.pointerId === e.pointerId) {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+      dragRef.current = null
+      if (winPos && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem('openmix_window_add_input', JSON.stringify(winPos))
+        } catch {}
+      }
+    }
+  }
+
   // ================================================================ RENDER
   return (
-    <div className="om-modal-backdrop" onClick={onClose}>
-      <div className="om-input-select-window" onClick={(e) => e.stopPropagation()}>
+    <div className="om-modal-backdrop">
+      <div
+        className="om-input-select-window"
+        style={{
+          position: 'fixed',
+          left: winPos ? `${winPos.x}px` : undefined,
+          top: winPos ? `${winPos.y}px` : undefined,
+          zIndex: 10001
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* ============================================================== HEADER */}
-        <div className="om-input-header">
+        <div
+          className="om-input-header"
+          onPointerDown={handleHeaderPointerDown}
+          onPointerMove={handleHeaderPointerMove}
+          onPointerUp={handleHeaderPointerUp}
+          onPointerCancel={handleHeaderPointerUp}
+          title="Drag header to move window anywhere on screen"
+        >
           <div className="om-header-brand">
             <div className="om-brand-logo-mark">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
@@ -949,27 +1259,53 @@ export function VMixAddInputDialog({
               if (items.length === 0) return null
 
               return (
-                <div key={group.id}>
+                <div key={group.id} className="om-source-category-group">
                   <div className="om-nav-section-title">{group.title}</div>
-                  {items.map((cat) => {
+                  <div className="om-source-category-grid">
+                    {items.map((cat) => {
                     const IconComp = cat.icon
                     const isActive = activeCategoryId === cat.id
+                    const isFav = isFavorite(`type:${cat.id}`)
 
                     return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        className={`om-nav-item ${isActive ? 'active' : ''}`}
-                        onClick={() => {
-                          setActiveCategoryId(cat.id)
-                          setName(suggestInputName(state, cat.defaultKind))
-                        }}
-                      >
-                        <IconComp size={16} className="om-nav-icon" />
-                        <span className="om-nav-label">{cat.label}</span>
-                      </button>
+                      <div key={cat.id} className="om-nav-item-wrap">
+                        <button
+                          type="button"
+                          className={`om-nav-item ${isActive ? 'active' : ''}`}
+                          onClick={() => {
+                            setActiveCategoryId(cat.id)
+                            setName(suggestInputName(state, cat.defaultKind))
+                          }}
+                          title={cat.description}
+                        >
+                          <IconComp size={16} className="om-nav-icon" />
+                          <span className="om-nav-copy">
+                            <span className="om-nav-label">{cat.label}</span>
+                            <span className="om-nav-badge">{cat.badge || 'Input'}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`om-nav-fav-star ${isFav ? 'is-favorited' : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleFavorite({
+                              id: `type:${cat.id}`,
+                              type: 'input-type',
+                              title: cat.label,
+                              refId: cat.id,
+                              badge: cat.badge
+                            })
+                          }}
+                          title={isFav ? 'Favorited to Left Panel (Click to unpin)' : 'Pin to Left Panel favorites'}
+                          aria-label={`Favorite ${cat.label}`}
+                        >
+                          <IconStar size={13} filled={isFav} />
+                        </button>
+                      </div>
                     )
-                  })}
+                    })}
+                  </div>
                 </div>
               )
             })}
@@ -978,8 +1314,31 @@ export function VMixAddInputDialog({
           {/* ------------------------------------------------------------ REGION 2: CONFIG */}
           <div className="om-region-config">
             <div className="om-config-header">
-              <div className="om-config-title">
-                {activeMeta.label}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div className="om-config-title">
+                  {activeMeta.label}
+                </div>
+                <button
+                  type="button"
+                  className={`om-config-fav-pill ${isFavorite(`type:${activeMeta.id}`) ? 'is-favorited' : ''}`}
+                  onClick={() => {
+                    toggleFavorite({
+                      id: `type:${activeMeta.id}`,
+                      type: 'input-type',
+                      title: activeMeta.label,
+                      refId: activeMeta.id,
+                      badge: activeMeta.badge
+                    })
+                  }}
+                  title={
+                    isFavorite(`type:${activeMeta.id}`)
+                      ? 'Favorited to Left Panel (Click to unpin)'
+                      : 'Pin to Left Panel favorites'
+                  }
+                >
+                  <IconStar size={13} filled={isFavorite(`type:${activeMeta.id}`)} />
+                  <span>{isFavorite(`type:${activeMeta.id}`) ? 'Favorited to Left Panel' : 'Favorite to Left Panel'}</span>
+                </button>
               </div>
               <div className="om-config-desc">{activeMeta.description}</div>
             </div>
@@ -1137,22 +1496,16 @@ export function VMixAddInputDialog({
                     <span>Camera / Capture Device</span>
                     <span className="om-form-label-hint">DirectShow / MediaFoundation</span>
                   </label>
-                  <select
-                    className="om-form-select"
+                  <ChoiceGrid
                     value={deviceId}
-                    onChange={(e) => setDeviceId(e.target.value)}
-                  >
-                    {devices
-                      .filter((d) => d.kind === 'videoinput')
-                      .map((d) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Camera (${d.deviceId.slice(0, 8)})`}
-                        </option>
-                      ))}
-                    {devices.filter((d) => d.kind === 'videoinput').length === 0 && (
-                      <option value="">No cameras detected</option>
-                    )}
-                  </select>
+                    onChange={setDeviceId}
+                    emptyLabel="No cameras detected"
+                    options={devices.filter((d) => d.kind === 'videoinput').map((d) => ({
+                      value: d.deviceId,
+                      label: d.label || `Camera (${d.deviceId.slice(0, 8)})`,
+                      meta: 'Video input'
+                    }))}
+                  />
                 </div>
 
                 <div className="om-form-row">
@@ -1203,20 +1556,18 @@ export function VMixAddInputDialog({
 
                   <div className="om-form-group">
                     <label className="om-form-label">Associated Audio Device</label>
-                    <select
-                      className="om-form-select"
+                    <ChoiceGrid
                       value={cameraAudioDevice}
-                      onChange={(e) => setCameraAudioDevice(e.target.value)}
-                    >
-                      <option value="">None / Camera Microphone</option>
-                      {devices
-                        .filter((d) => d.kind === 'audioinput')
-                        .map((d) => (
-                          <option key={d.deviceId} value={d.deviceId}>
-                            {d.label || `Audio (${d.deviceId.slice(0, 8)})`}
-                          </option>
-                        ))}
-                    </select>
+                      onChange={setCameraAudioDevice}
+                      options={[
+                        { value: '', label: 'None / Camera Microphone', meta: 'No audio link' },
+                        ...devices.filter((d) => d.kind === 'audioinput').map((d) => ({
+                          value: d.deviceId,
+                          label: d.label || `Audio (${d.deviceId.slice(0, 8)})`,
+                          meta: 'Audio input'
+                        }))
+                      ]}
+                    />
                   </div>
                 </div>
               </>
@@ -1230,7 +1581,7 @@ export function VMixAddInputDialog({
                     className={`om-pill-tab ${ndiSubTab === 'desktop' ? 'active' : ''}`}
                     onClick={() => setNdiSubTab('desktop')}
                   >
-                    Entire Display
+                    Screen Record
                   </button>
                   <button
                     type="button"
@@ -1251,22 +1602,16 @@ export function VMixAddInputDialog({
                 {ndiSubTab === 'desktop' && (
                   <div className="om-form-group">
                     <label className="om-form-label">Select Monitor</label>
-                    <select
-                      className="om-form-select"
+                    <ChoiceGrid
                       value={selectedDesktopSourceId}
-                      onChange={(e) => setSelectedDesktopSourceId(e.target.value)}
-                    >
-                      {displays
-                        .filter((d) => d.kind === 'screen')
-                        .map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name}
-                          </option>
-                        ))}
-                      {displays.filter((d) => d.kind === 'screen').length === 0 && (
-                        <option value="">Primary Display</option>
-                      )}
-                    </select>
+                      onChange={setSelectedDesktopSourceId}
+                      emptyLabel="Primary Display"
+                      options={displays.filter((d) => d.kind === 'screen').map((d) => ({
+                        value: d.id,
+                        label: d.name,
+                        meta: 'Display screen'
+                      }))}
+                    />
                   </div>
                 )}
 
@@ -1274,22 +1619,16 @@ export function VMixAddInputDialog({
                   <>
                     <div className="om-form-group">
                       <label className="om-form-label">Select Application Window</label>
-                      <select
-                        className="om-form-select"
+                      <ChoiceGrid
                         value={selectedDesktopSourceId}
-                        onChange={(e) => setSelectedDesktopSourceId(e.target.value)}
-                      >
-                        {displays
-                          .filter((d) => d.kind === 'window')
-                          .map((d) => (
-                            <option key={d.id} value={d.id}>
-                              {d.name}
-                            </option>
-                          ))}
-                        {displays.filter((d) => d.kind === 'window').length === 0 && (
-                          <option value="">No open windows detected</option>
-                        )}
-                      </select>
+                        onChange={setSelectedDesktopSourceId}
+                        emptyLabel="No open windows detected"
+                        options={displays.filter((d) => d.kind === 'window').map((d) => ({
+                          value: d.id,
+                          label: d.name,
+                          meta: 'Application window'
+                        }))}
+                      />
                     </div>
 
                     <div className="om-form-group">
@@ -1310,19 +1649,40 @@ export function VMixAddInputDialog({
                 {ndiSubTab === 'ndi' && (
                   <>
                     <div className="om-form-group">
-                      <label className="om-form-label">Discovered NDI® Sources (LAN)</label>
-                      <select
-                        className="om-form-select"
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <label className="om-form-label">Live NDI® Sources (LAN)</label>
+                        <button
+                          type="button"
+                          className="om-btn om-btn-secondary"
+                          disabled={ndiRefreshing}
+                          onClick={() => {
+                            if (!window.openmix?.discoverNdiSources) return
+                            setNdiRefreshing(true)
+                            void window.openmix.discoverNdiSources()
+                              .then((sources) => {
+                                setNdiSources(sources)
+                                if (sources.length > 0) setSelectedNdiSource(sources[0]!.name)
+                              })
+                              .finally(() => setNdiRefreshing(false))
+                          }}
+                          style={{ padding: '3px 8px', fontSize: 10 }}
+                        >
+                          {ndiRefreshing ? 'Scanning…' : 'Refresh'}
+                        </button>
+                      </div>
+                      <ChoiceGrid
                         value={selectedNdiSource}
-                        onChange={(e) => setSelectedNdiSource(e.target.value)}
-                      >
-                        {ndiSources.map((s) => (
-                          <option key={s.name} value={s.name}>
-                            {s.name} {s.ip ? `(${s.ip})` : ''}
-                          </option>
-                        ))}
-                        {ndiSources.length === 0 && <option value="">No NDI sources broadcasting on LAN</option>}
-                      </select>
+                        onChange={setSelectedNdiSource}
+                        emptyLabel="No live NDI sources found"
+                        options={ndiSources.map((s) => ({
+                          value: s.name,
+                          label: s.name.includes(s.ip) || !s.ip ? s.name : `${s.name} (${s.ip})`,
+                          meta: `${s.ip}${s.port ? ` · Port ${s.port}` : ''}`
+                        }))}
+                      />
+                      <div style={{ marginTop: 4, color: '#64748b', fontSize: 10 }}>
+                        Only currently broadcasting sources are listed. Use the custom IP fields below for a manually configured source.
+                      </div>
                     </div>
 
                     <div className="om-form-row">
@@ -1464,18 +1824,14 @@ export function VMixAddInputDialog({
               <>
                 <div className="om-form-group">
                   <label className="om-form-label">Source Input to Delay</label>
-                  <select
-                    className="om-form-select"
+                  <ChoiceGrid
                     value={delayInputId}
-                    onChange={(e) => setDelayInputId(e.target.value)}
-                  >
-                    <option value="">Select Video Input</option>
-                    {state.inputs.map((inp) => (
-                      <option key={inp.id} value={inp.id}>
-                        {inp.name} ({inp.kind})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setDelayInputId}
+                    options={[
+                      { value: '', label: 'Select Video Input', meta: 'No source selected' },
+                      ...state.inputs.map((inp) => ({ value: inp.id, label: inp.name, meta: inp.kind }))
+                    ]}
+                  />
                 </div>
 
                 <div className="om-form-row">
@@ -1753,33 +2109,19 @@ export function VMixAddInputDialog({
                 <div className="om-form-row">
                   <div className="om-form-group">
                     <label className="om-form-label">Talent Camera (Chroma Key)</label>
-                    <select
-                      className="om-form-select"
+                    <ChoiceGrid
                       value={virtualSetTalentInput}
-                      onChange={(e) => setVirtualSetTalentInput(e.target.value)}
-                    >
-                      <option value="">Select Talent Input</option>
-                      {state.inputs.map((inp) => (
-                        <option key={inp.id} value={inp.id}>
-                          {inp.name} ({inp.kind})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setVirtualSetTalentInput}
+                      options={[{ value: '', label: 'Select Talent Input', meta: 'No source selected' }, ...state.inputs.map((inp) => ({ value: inp.id, label: inp.name, meta: inp.kind }))]}
+                    />
                   </div>
                   <div className="om-form-group">
                     <label className="om-form-label">In-Studio Screen Feed</label>
-                    <select
-                      className="om-form-select"
+                    <ChoiceGrid
                       value={virtualSetScreenInput}
-                      onChange={(e) => setVirtualSetScreenInput(e.target.value)}
-                    >
-                      <option value="">Select Screen Input</option>
-                      {state.inputs.map((inp) => (
-                        <option key={inp.id} value={inp.id}>
-                          {inp.name} ({inp.kind})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setVirtualSetScreenInput}
+                      options={[{ value: '', label: 'Select Screen Input', meta: 'No source selected' }, ...state.inputs.map((inp) => ({ value: inp.id, label: inp.name, meta: inp.kind }))]}
+                    />
                   </div>
                 </div>
               </>
@@ -1846,6 +2188,7 @@ export function VMixAddInputDialog({
                     <option value="low">Low (480p · 800 kbps)</option>
                   </select>
                 </div>
+
               </>
             )}
 
@@ -1913,6 +2256,39 @@ export function VMixAddInputDialog({
 
             {activeCategoryId === 'bible' && (
               <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', marginBottom: 10 }}>
+                  <div>
+                    <div className="om-form-label" style={{ marginBottom: 3 }}>Presentation template</div>
+                    <div style={{ color: '#64748b', fontSize: 11 }}>Choose a visual starting point, then tune it below.</div>
+                  </div>
+                  <span style={{ color: '#38bdf8', fontSize: 11, fontWeight: 700 }}>{bibleDisplayMode.replace('-', ' ')}</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginBottom: 14 }}>
+                  {BIBLE_TEMPLATE_OPTIONS.map((template) => {
+                    const selected = bibleTemplateId === template.id
+                    return (
+                      <button
+                        key={template.id}
+                        type="button"
+                        onClick={() => {
+                          setBibleTemplateId(template.id)
+                          setBibleDisplayMode(template.mode)
+                          if (template.mode === 'lower-third') setBibleLowerThirdStyle(template.id.includes('pill') ? 'pill' : 'broadcast-bar')
+                        }}
+                        style={{ background: '#111b2d', border: `1px solid ${selected ? template.accent : '#263750'}`, borderRadius: 7, padding: 6, textAlign: 'left', color: '#dbeafe', cursor: 'pointer', boxShadow: selected ? `0 0 0 1px ${template.accent}55` : 'none' }}
+                      >
+                        <span style={{ display: 'block', height: 48, borderRadius: 4, background: template.bg, position: 'relative', overflow: 'hidden' }}>
+                          {template.mode === 'split-screen' && <span style={{ position: 'absolute', right: 5, top: 5, bottom: 5, width: '35%', background: 'rgba(255,255,255,.2)', borderRadius: 3 }} />}
+                          <span style={{ position: 'absolute', left: 7, right: template.mode === 'split-screen' ? '40%' : 7, bottom: template.mode === 'lower-third' ? 7 : 'auto', top: template.mode === 'lower-third' ? 'auto' : 13, height: template.mode === 'lower-third' ? 10 : 6, background: template.accent, opacity: .9, borderRadius: 2 }} />
+                          <span style={{ position: 'absolute', left: 8, bottom: template.mode === 'lower-third' ? 20 : 20, width: '45%', height: 4, background: 'rgba(255,255,255,.75)', borderRadius: 2 }} />
+                        </span>
+                        <span style={{ display: 'block', marginTop: 5, fontSize: 10, fontWeight: 700 }}>{template.label}</span>
+                        <span style={{ display: 'block', color: '#64748b', fontSize: 9, textTransform: 'capitalize' }}>{template.mode.replace('-', ' ')}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+
                 <div className="om-form-row">
                   <div className="om-form-group">
                     <label className="om-form-label">Translation</label>
@@ -1997,6 +2373,77 @@ export function VMixAddInputDialog({
                     <option value="modern-dark">Modern Dark (Clean Broadcast)</option>
                     <option value="broadcast-blue">Broadcast Blue (Vibrant Accent)</option>
                   </select>
+                </div>
+
+                <div style={{ border: '1px solid #20324b', background: 'rgba(15,23,42,.55)', borderRadius: 8, padding: 10, marginTop: 10 }}>
+                  <div style={{ color: '#e2e8f0', fontSize: 12, fontWeight: 800, marginBottom: 8 }}>Template customization</div>
+                  <div className="om-form-row">
+                    <div className="om-form-group">
+                      <label className="om-form-label">Background preset</label>
+                      <select className="om-form-select" value={bibleBackgroundPreset} onChange={(e) => setBibleBackgroundPreset(e.target.value as typeof bibleBackgroundPreset)}>
+                        <option value="nebula">Nebula Purple</option><option value="midnight">Midnight Navy</option><option value="emerald">Emerald Sanctuary</option><option value="warm-paper">Warm Parchment</option><option value="royal">Royal Violet</option>
+                      </select>
+                    </div>
+                    <div className="om-form-group">
+                      <label className="om-form-label">Background image <span className="om-form-label-hint">max 8 MB</span></label>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input className="om-form-input" value={bibleBackgroundImagePath} onChange={(e) => { setBibleBackgroundImagePath(e.target.value); setBibleBackgroundBytes(null); setBibleBackgroundWarning('') }} placeholder="Optional image path" />
+                        <button type="button" className="om-file-picker-btn" onClick={async () => {
+                          const file = await window.openmix?.pickFile?.({ title: 'Choose Bible Background', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif'] }] })
+                          if (!file) return
+                          try {
+                            const response = await fetch(toFileUrl(file))
+                            const size = Number(response.headers.get('content-length') || 0) || (await response.blob()).size
+                            setBibleBackgroundBytes(size || null)
+                            if (size > 8 * 1024 * 1024) {
+                              setBibleBackgroundWarning('This image is over 8 MB and cannot be used.')
+                              setBibleBackgroundImagePath('')
+                              return
+                            }
+                            setBibleBackgroundWarning(size > 6 * 1024 * 1024 ? 'Large image; keep it under 8 MB for smooth preview.' : '')
+                          } catch { setBibleBackgroundBytes(null); setBibleBackgroundWarning('Size could not be read; keep the file under 8 MB.') }
+                          setBibleBackgroundImagePath(file)
+                        }}>Browse</button>
+                      </div>
+                      {(bibleBackgroundWarning || bibleBackgroundBytes) && <div style={{ color: bibleBackgroundBytes && bibleBackgroundBytes > 8 * 1024 * 1024 ? '#f87171' : '#fbbf24', fontSize: 10, marginTop: 4 }}>{bibleBackgroundWarning || `${(bibleBackgroundBytes! / 1024 / 1024).toFixed(1)} MB`}</div>}
+                    </div>
+                  </div>
+                  <div className="om-form-row">
+                    <div className="om-form-group"><label className="om-form-label">Background color</label><input type="color" value={bibleBackgroundColor} onChange={(e) => setBibleBackgroundColor(e.target.value)} /></div>
+                    <div className="om-form-group"><label className="om-form-label">Accent color</label><input type="color" value={bibleAccentColor} onChange={(e) => setBibleAccentColor(e.target.value)} /></div>
+                    <div className="om-form-group"><label className="om-form-label">Text color</label><input type="color" value={bibleTextColor} onChange={(e) => setBibleTextColor(e.target.value)} /></div>
+                  </div>
+                  <div className="om-form-row">
+                    <div className="om-form-group"><label className="om-form-label">Typeface</label><select className="om-form-select" value={bibleFontFamily} onChange={(e) => setBibleFontFamily(e.target.value)}><option>Segoe UI</option><option>Arial</option><option>Inter</option><option>Georgia</option><option>system-ui</option></select></div>
+                    <div className="om-form-group"><label className="om-form-label">Weight</label><select className="om-form-select" value={bibleFontWeight} onChange={(e) => setBibleFontWeight(Number(e.target.value))}><option value={600}>Semibold</option><option value={700}>Bold</option><option value={800}>Extra Bold</option></select></div>
+                    <div className="om-form-group"><label className="om-form-label">Size <span className="om-form-label-hint">0 = Auto</span></label><input type="number" className="om-form-input" min={0} max={120} value={bibleFontSize} onChange={(e) => setBibleFontSize(Number(e.target.value))} /></div>
+                  </div>
+                  <div className="om-form-row" style={{ gap: 16 }}>
+                    <label className="om-checkbox-label"><input type="checkbox" checked={bibleShowReference} onChange={(e) => setBibleShowReference(e.target.checked)} /> Show reference</label>
+                    <label className="om-checkbox-label"><input type="checkbox" checked={bibleShowTranslation} onChange={(e) => setBibleShowTranslation(e.target.checked)} /> Show version</label>
+                  </div>
+
+                  {bibleDisplayMode === 'lower-third' && <div className="om-form-group"><label className="om-form-label">Lower-third footer</label><select className="om-form-select" value={bibleLowerThirdStyle} onChange={(e) => setBibleLowerThirdStyle(e.target.value as typeof bibleLowerThirdStyle)}><option value="scripture-card">Scripture Card</option><option value="broadcast-bar">Broadcast Bar</option><option value="pill">Soft Pill</option><option value="minimal">Minimal Text</option><option value="split-accent">Split Accent</option></select></div>}
+
+                  {bibleDisplayMode === 'split-screen' && <div style={{ marginTop: 4 }}>
+                    <div className="om-form-label" style={{ marginBottom: 6 }}>Split media setup</div>
+                    <div className="om-form-group">
+                      <label className="om-form-label">Camera / media input</label>
+                      <ChoiceGrid
+                        value={bibleSplitInputId}
+                        onChange={setBibleSplitInputId}
+                        options={[{ value: '', label: 'No input selected', meta: 'No split source' }, ...state.inputs.map((input) => ({ value: input.id, label: input.name, meta: input.kind }))]}
+                      />
+                    </div>
+                    <div className="om-form-row">
+                      <div className="om-form-group"><label className="om-form-label">Position X <span className="om-form-label-hint">{bibleSplitX}%</span></label><input type="range" min={0} max={100} value={bibleSplitX} onChange={(e) => setBibleSplitX(Number(e.target.value))} /></div>
+                      <div className="om-form-group"><label className="om-form-label">Position Y <span className="om-form-label-hint">{bibleSplitY}%</span></label><input type="range" min={0} max={100} value={bibleSplitY} onChange={(e) => setBibleSplitY(Number(e.target.value))} /></div>
+                      <div className="om-form-group"><label className="om-form-label">Scale <span className="om-form-label-hint">{bibleSplitScale}%</span></label><input type="range" min={50} max={180} value={bibleSplitScale} onChange={(e) => setBibleSplitScale(Number(e.target.value))} /></div>
+                    </div>
+                    <div className="om-form-row">
+                      {(['top', 'right', 'bottom', 'left'] as const).map((edge) => <div className="om-form-group" key={edge}><label className="om-form-label">Crop {edge}</label><input type="number" className="om-form-input" min={0} max={45} value={bibleSplitCrop[edge]} onChange={(e) => setBibleSplitCrop((prev) => ({ ...prev, [edge]: Number(e.target.value) }))} /></div>)}
+                    </div>
+                  </div>}
                 </div>
               </>
             )}
@@ -2232,16 +2679,19 @@ export function VMixAddInputDialog({
 
             {activeCategoryId === 'title' && (
               <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8 }}>
-                  <div className="om-pill-tabs" style={{ overflowX: 'auto', flexWrap: 'wrap', margin: 0 }}>
+                <div className="om-title-category-toolbar">
+                  <div className="om-title-category-grid" role="tablist" aria-label="Title groups">
                     {GT_CATEGORIES.map((cat) => (
                       <button
                         key={cat}
                         type="button"
-                        className={`om-pill-tab ${selectedGtCategory === cat ? 'active' : ''}`}
+                        className={`om-title-category-tile ${selectedGtCategory === cat ? 'is-active' : ''}`}
                         onClick={() => setSelectedGtCategory(cat)}
+                        role="tab"
+                        aria-selected={selectedGtCategory === cat}
                       >
-                        {cat}
+                        <span className="om-title-category-dot" aria-hidden="true" />
+                        <span>{cat}</span>
                       </button>
                     ))}
                   </div>
@@ -2260,31 +2710,57 @@ export function VMixAddInputDialog({
                 <div className="om-form-row">
                   <div className="om-form-group">
                     <label className="om-form-label">Title Template</label>
-                    <select
-                      className="om-form-select"
-                      value={selectedGtPresetId}
-                      onChange={(e) => setSelectedGtPresetId(e.target.value)}
-                    >
-                      <option value="title-2-action-red">Action Red (Modern Lower Third)</option>
-                      <option value="title-3-clean-blue">Clean Blue (Corporate Broadcast)</option>
-                      <option value="title-4-breaking-news">Breaking News Banner</option>
-                      <option value="title-5-church-welcome">Church & Worship Welcome</option>
-                      <option value="title-6-sports-scoreboard">Sports Scoreboard</option>
-                    </select>
+                    <div className="om-title-template-grid" role="listbox" aria-label="Available title templates">
+                      {visibleGtPresets.length === 0 ? (
+                        <div className="om-choice-grid om-choice-grid--empty">No templates in this group</div>
+                      ) : (
+                        visibleGtPresets.map((preset) => {
+                          const selected = selectedGtPresetId === preset.id
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className={`om-title-template-tile ${selected ? 'is-selected' : ''}`}
+                              onClick={() => {
+                                setSelectedGtPresetId(preset.id)
+                                setTitleText(preset.headline)
+                                setTitleSubtext(preset.description)
+                              }}
+                              role="option"
+                              aria-selected={selected}
+                            >
+                              <span
+                                className="om-title-template-swatch"
+                                style={{ background: preset.accentColor }}
+                                aria-hidden="true"
+                              />
+                              <span className="om-title-template-copy">
+                                <strong>{preset.name}</strong>
+                                <small>{preset.category}</small>
+                              </span>
+                              {selected && <span className="om-title-template-check">✓</span>}
+                            </button>
+                          )
+                        })
+                      )}
+                    </div>
                   </div>
                   <div className="om-form-group">
                     <label className="om-form-label">Auto-Assign Overlay</label>
-                    <select
-                      className="om-form-select"
-                      value={gtOverlayNumber ?? ''}
-                      onChange={(e) => setGtOverlayNumber(e.target.value ? Number(e.target.value) : null)}
-                    >
-                      <option value="">None (Manual Trigger)</option>
-                      <option value={1}>Overlay 1</option>
-                      <option value={2}>Overlay 2</option>
-                      <option value={3}>Overlay 3</option>
-                      <option value={4}>Overlay 4</option>
-                    </select>
+                    <div className="om-overlay-choice-grid" role="radiogroup" aria-label="Auto-assign overlay">
+                      {[null, 1, 2, 3, 4].map((overlay) => (
+                        <button
+                          key={overlay ?? 'none'}
+                          type="button"
+                          className={`om-overlay-choice ${gtOverlayNumber === overlay ? 'is-selected' : ''}`}
+                          onClick={() => setGtOverlayNumber(overlay)}
+                          role="radio"
+                          aria-checked={gtOverlayNumber === overlay}
+                        >
+                          {overlay === null ? 'None' : `Overlay ${overlay}`}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
@@ -2630,22 +3106,33 @@ export function VMixAddInputDialog({
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'center',
-                    background:
-                      bibleTheme === 'sanctuary'
-                        ? 'linear-gradient(135deg, #0f172a 0%, #0369a1 100%)'
-                        : bibleTheme === 'warm-gold'
-                          ? 'linear-gradient(135deg, #451a03 0%, #b45309 100%)'
-                          : '#0a0a0a',
-                    color: '#ffffff',
-                    textAlign: 'center'
+                    background: bibleBackgroundImagePath
+                      ? `linear-gradient(rgba(6, 13, 28, .48), rgba(6, 13, 28, .72)), url(${toFileUrl(bibleBackgroundImagePath)}) center/cover`
+                      : bibleBackgroundColor,
+                    color: bibleTextColor,
+                    textAlign: bibleDisplayMode === 'full-screen' ? 'center' : 'left',
+                    fontFamily: bibleFontFamily,
+                    fontWeight: bibleFontWeight,
+                    borderTop: `3px solid ${bibleAccentColor}`,
+                    position: 'relative',
+                    overflow: 'hidden'
                   }}
                 >
-                  <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6, color: '#38bdf8' }}>
-                    {bibleBook} {bibleChapter}:{bibleVerse} [{bibleTranslation}]
-                  </div>
-                  <div style={{ fontSize: 11, lineHeight: 1.4, opacity: 0.95 }}>
+                  {bibleShowReference && <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 6, color: bibleAccentColor }}>
+                    {bibleBook} {bibleChapter}:{bibleVerse}{bibleShowTranslation ? ` [${bibleTranslation}]` : ''}
+                  </div>}
+                  <div style={{ fontSize: bibleFontSize ? Math.max(10, bibleFontSize / 4) : 11, lineHeight: 1.4, opacity: 0.95 }}>
                     "{getVerseText(bibleBook, bibleChapter, bibleVerse, bibleTranslation) || 'In the beginning was the Word...'}"
                   </div>
+                  {bibleDisplayMode === 'split-screen' && bibleSplitInputId && (() => {
+                    const splitInput = state.inputs.find((input) => input.id === bibleSplitInputId)
+                    const splitPath = splitInput?.source.filePath
+                    return (
+                      <div style={{ position: 'absolute', left: `${Math.min(82, Math.max(4, bibleSplitX))}%`, top: `${Math.min(82, Math.max(8, bibleSplitY))}%`, width: '34%', height: '62%', transform: `translate(-50%, -50%) scale(${bibleSplitScale / 100})`, transformOrigin: 'center', border: `2px solid ${bibleAccentColor}`, borderRadius: 5, overflow: 'hidden', background: '#0f172a', boxShadow: '0 8px 20px rgba(0,0,0,.35)' }}>
+                        {splitPath && (splitInput?.kind === 'file' || splitInput?.kind === 'image') ? <img src={toFileUrl(splitPath)} alt="Selected split input" style={{ width: '100%', height: '100%', objectFit: 'cover', clipPath: `inset(${bibleSplitCrop.top}% ${bibleSplitCrop.right}% ${bibleSplitCrop.bottom}% ${bibleSplitCrop.left}%)` }} /> : <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#cbd5e1', fontSize: 10, textAlign: 'center', padding: 8 }}>{splitInput?.name || 'Selected input'}<br /><span style={{ color: '#64748b' }}>setup preview</span></div>}
+                      </div>
+                    )
+                  })()}
                 </div>
               )}
 

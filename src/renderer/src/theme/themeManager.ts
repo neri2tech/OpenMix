@@ -20,10 +20,10 @@ type BaseTokens = Omit<ThemeTokens, 'preview' | 'program' | 'live' | 'recording'
 const dark = (v: BaseTokens): BaseTokens => v
 
 export const BUILT_IN_THEMES: ThemeDefinition[] = [
-  { id: 'studio-dark', name: 'Studio Dark', description: 'OpenMix professional navy console', mode: 'dark', tokens: createTokens(dark({ bg: '#0B1120', window: '#0E1625', sidebar: '#101827', panel: '#151F30', panelRaised: '#1B293B', surface: '#202D40', surfaceHover: '#29384E', surfaceActive: '#183B60', border: '#334155', borderSubtle: '#263447', borderFocus: '#16D9E3', primary: '#168BFF', primaryHover: '#0874E8', primaryPressed: '#075BC0', cyan: '#16D9E3', teal: '#19C6A3', orange: '#FF9B45', text: '#F3F7FC', textSecondary: '#CBD5E1', muted: '#94A3B8', textDisabled: '#64748B', overlayBg: '#101827', overlayBorder: '#334155' }), '#16D9E3', '#F04452') },
-  { id: 'midnight', name: 'Midnight', description: 'Darker broadcast control-room palette', mode: 'dark', tokens: createTokens(dark({ bg: '#080D16', window: '#0C1421', sidebar: '#0D1522', panel: '#111827', panelRaised: '#182235', surface: '#1F2937', surfaceHover: '#293548', surfaceActive: '#26356A', border: '#334155', borderSubtle: '#202B3D', borderFocus: '#38BDF8', primary: '#6366F1', primaryHover: '#4F46E5', primaryPressed: '#4338CA', cyan: '#38BDF8', teal: '#19C6A3', orange: '#FF9B45', text: '#F8FAFC', textSecondary: '#CBD5E1', muted: '#94A3B8', textDisabled: '#64748B', overlayBg: '#0D1522', overlayBorder: '#334155' }), '#38BDF8', '#FB7185') },
+  { id: 'studio-dark', name: 'Studio Dark', description: 'OpenMix neutral charcoal console', mode: 'dark', tokens: createTokens(dark({ bg: '#0B0D10', window: '#111418', sidebar: '#15181C', panel: '#1B1F24', panelRaised: '#23282F', surface: '#2A3038', surfaceHover: '#343B44', surfaceActive: '#303A45', border: '#414952', borderSubtle: '#2B3138', borderFocus: '#16D9E3', primary: '#168BFF', primaryHover: '#0874E8', primaryPressed: '#075BC0', cyan: '#16D9E3', teal: '#19C6A3', orange: '#FF9B45', text: '#F3F7FC', textSecondary: '#CBD5E1', muted: '#94A3B8', textDisabled: '#64748B', overlayBg: '#15181C', overlayBorder: '#414952' }), '#16D9E3', '#F04452') },
+  { id: 'midnight', name: 'Midnight', description: 'Near-black broadcast control-room palette', mode: 'dark', tokens: createTokens(dark({ bg: '#07090B', window: '#0D1013', sidebar: '#111417', panel: '#171B1F', panelRaised: '#1E242A', surface: '#252B31', surfaceHover: '#30373F', surfaceActive: '#29343E', border: '#3A424B', borderSubtle: '#242A30', borderFocus: '#38BDF8', primary: '#6366F1', primaryHover: '#4F46E5', primaryPressed: '#4338CA', cyan: '#38BDF8', teal: '#19C6A3', orange: '#FF9B45', text: '#F8FAFC', textSecondary: '#CBD5E1', muted: '#94A3B8', textDisabled: '#64748B', overlayBg: '#111417', overlayBorder: '#3A424B' }), '#38BDF8', '#FB7185') },
   { id: 'graphite', name: 'Graphite', description: 'Neutral low-distraction control-room palette', mode: 'dark', tokens: createTokens(dark({ bg: '#14181E', window: '#1A1F26', sidebar: '#1B2027', panel: '#20252D', panelRaised: '#252C35', surface: '#2B323C', surfaceHover: '#374151', surfaceActive: '#24415F', border: '#3F4A59', borderSubtle: '#303842', borderFocus: '#22D3EE', primary: '#60A5FA', primaryHover: '#3B82F6', primaryPressed: '#2563EB', cyan: '#22D3EE', teal: '#19C6A3', orange: '#FF9B45', text: '#F3F4F6', textSecondary: '#D1D5DB', muted: '#9CA3AF', textDisabled: '#6B7280', overlayBg: '#1B2027', overlayBorder: '#3F4A59' }), '#22D3EE', '#F87171') },
-  { id: 'studio-light', name: 'Studio Light', description: 'Bright daytime production workspace', mode: 'light', tokens: createTokens(dark({ bg: '#F1F5F9', window: '#E8EEF5', sidebar: '#E2E8F0', panel: '#FFFFFF', panelRaised: '#F8FAFC', surface: '#E2E8F0', surfaceHover: '#CBD5E1', surfaceActive: '#BFDBFE', border: '#CBD5E1', borderSubtle: '#E2E8F0', borderFocus: '#0891B2', primary: '#2563EB', primaryHover: '#1D4ED8', primaryPressed: '#1E40AF', cyan: '#0891B2', teal: '#0F9F83', orange: '#D97706', text: '#0F172A', textSecondary: '#475569', muted: '#64748B', textDisabled: '#94A3B8', overlayBg: '#FFFFFF', overlayBorder: '#CBD5E1' }), '#0891B2', '#DC2626') }
+  { id: 'studio-light', name: 'Studio Light', description: 'Bright daytime production workspace with crisp high contrast', mode: 'light', tokens: createTokens(dark({ bg: '#F1F5F9', window: '#FFFFFF', sidebar: '#F8FAFC', panel: '#FFFFFF', panelRaised: '#F8FAFC', surface: '#FFFFFF', surfaceHover: '#F1F5F9', surfaceActive: '#DBEAFE', border: '#CBD5E1', borderSubtle: '#E2E8F0', borderFocus: '#0284C7', primary: '#0284C7', primaryHover: '#0369A1', primaryPressed: '#075985', cyan: '#0284C7', teal: '#0D9488', orange: '#D97706', text: '#0F172A', textSecondary: '#334155', muted: '#475569', textDisabled: '#94A3B8', overlayBg: '#FFFFFF', overlayBorder: '#CBD5E1' }), '#0284C7', '#DC2626') }
 ]
 
 export interface ColorSchemeDefinition { id: ColorSchemeId; name: string; description: string; primary: string; primaryHover: string; primaryGradient: string; accent: string; accentGradient: string; dotColor1: string; dotColor2: string }
@@ -56,9 +56,67 @@ export function applyTheme(config: ThemeConfig): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement; const body = document.body; const definition = BUILT_IN_THEMES.find((theme) => theme.id === config.themeId) || BUILT_IN_THEMES[0]; const tokens = definition.tokens
   let primary = tokens.primary; let primaryHover = tokens.primaryHover; let primaryPressed = tokens.primaryPressed; let accent = tokens.teal
-  if (config.colorScheme === 'custom') { primary = config.customPrimary || primary; primaryHover = adjustBrightness(primary, -15); primaryPressed = adjustBrightness(primary, -25); accent = config.customAccent || accent }
+  const scheme = THEME_COLOR_SCHEMES.find((item) => item.id === config.colorScheme)
+  if (config.colorScheme === 'custom') {
+    primary = config.customPrimary || primary
+    primaryHover = adjustBrightness(primary, -15)
+    primaryPressed = adjustBrightness(primary, -25)
+    accent = config.customAccent || accent
+  } else if (scheme) {
+    primary = scheme.primary
+    primaryHover = scheme.primaryHover
+    primaryPressed = adjustBrightness(primaryHover, -12)
+    accent = scheme.accent
+  }
   const css: Record<string, string> = {}; Object.entries(tokens).forEach(([key, value]) => { css[`--om-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`] = value }); Object.assign(css, { '--om-primary': primary, '--om-primary-hover': primaryHover, '--om-primary-pressed': primaryPressed, '--om-accent': accent, '--om-primary-gradient': `linear-gradient(135deg, ${primary} 0%, ${primaryHover} 100%)`, '--om-accent-gradient': `linear-gradient(135deg, ${accent} 0%, ${adjustBrightness(accent, -15)} 100%)` })
-  Object.entries(css).forEach(([name, value]) => root.style.setProperty(name, value)); root.dataset.theme = config.themeId; root.dataset.themeMode = config.mode; body.dataset.theme = config.themeId; body.dataset.themeMode = config.mode; root.classList.toggle('theme-light', config.mode === 'light'); root.classList.toggle('theme-dark', config.mode === 'dark'); body.classList.toggle('theme-light', config.mode === 'light'); body.classList.toggle('theme-dark', config.mode === 'dark')
+  if (config.mode === 'light') {
+    Object.assign(css, {
+      '--vmix-bg-app': '#F1F5F9',
+      '--vmix-bg-bar': '#E2E8F0',
+      '--vmix-bg-panel': '#FFFFFF',
+      '--vmix-bg-surface': '#FFFFFF',
+      '--vmix-bg-btn': '#FFFFFF',
+      '--vmix-bg-btn-hover': '#F1F5F9',
+      '--vmix-border': '#CBD5E1',
+      '--vmix-border-hover': '#94A3B8',
+      '--vmix-border-dark': '#94A3B8',
+      '--vmix-text': '#0F172A',
+      '--vmix-text-dim': '#334155',
+      '--vmix-text-faint': '#475569',
+      '--vmix-preview': '#0284C7',
+      '--vmix-program': '#DC2626'
+    })
+  } else {
+    Object.assign(css, {
+      '--vmix-bg-app': '#0B1120',
+      '--vmix-bg-bar': '#101827',
+      '--vmix-bg-panel': '#161F30',
+      '--vmix-bg-surface': '#1F2937',
+      '--vmix-bg-btn': '#1E293B',
+      '--vmix-bg-btn-hover': '#334155',
+      '--vmix-border': '#334155',
+      '--vmix-border-hover': '#475569',
+      '--vmix-border-dark': '#1E293B',
+      '--vmix-text': '#F3F7FC',
+      '--vmix-text-dim': '#CBD5E1',
+      '--vmix-text-faint': '#94A3B8',
+      '--vmix-preview': '#0284C7',
+      '--vmix-program': '#DC2626'
+    })
+  }
+  Object.entries(css).forEach(([name, value]) => root.style.setProperty(name, value))
+  // `data-theme` is the mode selector consumed by the stylesheet. Keep the
+  // concrete palette available separately so mode and palette cannot drift.
+  root.dataset.theme = config.mode
+  root.dataset.themeId = config.themeId
+  root.dataset.themeMode = config.mode
+  body.dataset.theme = config.mode
+  body.dataset.themeId = config.themeId
+  body.dataset.themeMode = config.mode
+  root.classList.toggle('theme-light', config.mode === 'light')
+  root.classList.toggle('theme-dark', config.mode === 'dark')
+  body.classList.toggle('theme-light', config.mode === 'light')
+  body.classList.toggle('theme-dark', config.mode === 'dark')
   try { localStorage.setItem(STORAGE_KEY_THEME, config.themeId); localStorage.setItem(STORAGE_KEY_MODE, config.mode); localStorage.setItem(STORAGE_KEY_SCHEME, config.colorScheme); localStorage.setItem(STORAGE_KEY_CUSTOM_PRIMARY, config.customPrimary); localStorage.setItem(STORAGE_KEY_CUSTOM_ACCENT, config.customAccent) } catch { /* storage may be unavailable */ }
   window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: { ...config } }))
 }

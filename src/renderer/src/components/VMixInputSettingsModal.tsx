@@ -57,7 +57,8 @@ import {
 } from './icons/UntitledIcons'
 import { DraggableModalWindow } from './DraggableModalWindow'
 import { PanelDivider } from './PanelDivider'
-import { findGtPreset, GT_TITLE_PRESETS } from '../media/gtTitlePresets'
+import { findGtPreset, GT_CATEGORIES, getGtPresetsByCategory } from '../media/gtTitlePresets'
+import type { GtTabCategory } from '../media/gtTitlePresets'
 
 type SettingsTab =
   | 'general'
@@ -76,6 +77,58 @@ type SettingsTab =
   | 'title'
   | 'playlist'
   | 'audio'
+
+type SettingsProfile = 'audio' | 'text' | 'scripture' | 'visual'
+type SettingsSection = 'source' | 'appearance' | 'behavior' | 'output'
+
+type SettingsTabDefinition = {
+  tab: SettingsTab
+  label: string
+  icon: React.JSX.Element
+}
+
+const AUDIO_FILE_EXTENSION = /\.(aac|aiff|flac|m4a|mp3|ogg|wav|wma)(?:[?#].*)?$/i
+
+const isVisualMediaKind = (kind: string): boolean =>
+  ['camera', 'screen', 'file', 'image', 'colour', 'browser', 'ndi', 'multiview', 'stream', 'videodelay', 'virtualset', 'call', 'mix', 'playlist', 'photos'].includes(kind)
+
+const getSettingsProfile = (input: ProjectState['inputs'][number] | undefined): SettingsProfile => {
+  if (!input) return 'visual'
+
+  const audioOnly =
+    input.kind === 'audio' ||
+    (input.kind === 'file' && AUDIO_FILE_EXTENSION.test(input.source.filePath ?? '')) ||
+    input.source.ndi?.audioOnly === true ||
+    input.source.ndi?.bandwidth === 'audio-only'
+  if (audioOnly) return 'audio'
+
+  if (input.source.scripture || input.source.song) return 'scripture'
+  if (input.kind === 'title' || input.source.title || input.source.gtData) return 'text'
+  return 'visual'
+}
+
+const getDefaultSettingsTab = (profile: SettingsProfile): SettingsTab => {
+  if (profile === 'scripture') return 'bible'
+  if (profile === 'audio') return 'audio'
+  if (profile === 'text') return 'title'
+  return 'general'
+}
+
+const isInitialSettingsTabValid = (
+  input: ProjectState['inputs'][number] | undefined,
+  tab: SettingsTab
+): boolean => {
+  if (!input) return false
+  const profile = getSettingsProfile(input)
+  if (tab === 'general' || tab === 'audio' || tab === 'tally' || tab === 'advanced' || tab === 'triggers') return true
+  if (tab === 'bible') return profile === 'scripture'
+  if (tab === 'title') return profile === 'text'
+  if (tab === 'position') return profile === 'scripture' || profile === 'visual'
+  if (tab === 'ndi') return profile === 'visual' && (input.kind === 'ndi' || Boolean(input.source.ndi))
+  if (tab === 'playlist') return profile === 'visual' && input.kind === 'playlist'
+  if (tab === 'ptz') return profile === 'visual' && (input.kind === 'camera' || Boolean(input.source.ptz))
+  return profile === 'visual'
+}
 
 /** Precision Scrubber for broadcast settings: numeric direct input, rubbery range slider, and quick reset */
 function PrecisionScrubber({
@@ -319,11 +372,14 @@ export function VMixInputSettingsModal({
   onOpenGtDesigner?: (targetInputId?: string) => void
 }): React.JSX.Element | null {
   const input = state.inputs.find((i) => i.id === inputId)
+  const settingsProfile = getSettingsProfile(input)
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
-    if (initialTab) return initialTab
-    if (input?.source?.scripture || input?.source?.song) return 'bible'
-    return 'general'
+    const profile = getSettingsProfile(input)
+    return initialTab && isInitialSettingsTabValid(input, initialTab)
+      ? initialTab
+      : getDefaultSettingsTab(profile)
   })
+  const [titleCategory, setTitleCategory] = useState<GtTabCategory>('All')
   const [aspectLocked, setAspectLocked] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     if (typeof localStorage !== 'undefined') {
@@ -438,7 +494,105 @@ export function VMixInputSettingsModal({
   const [songSettingsLyricsDraft, setSongSettingsLyricsDraft] = useState('')
   const [songSettingsEditMode, setSongSettingsEditMode] = useState(false)
 
+  // A source can change profile while this modal is open (for example, an NDI
+  // stream can be switched to audio-only). Never leave a hidden tab selected.
+  useEffect(() => {
+    if (!input) return
+    if (!isInitialSettingsTabValid(input, activeTab)) {
+      setActiveTab(getDefaultSettingsTab(settingsProfile))
+    }
+  }, [input, activeTab, settingsProfile])
+
   if (!input) return null
+
+  const hasVisualMediaSource = isVisualMediaKind(input.kind) && settingsProfile !== 'audio'
+  const isBibleInput = settingsProfile === 'scripture'
+  const isTextInput = settingsProfile === 'text'
+
+  const settingsTabGroups = ([
+    {
+      label: 'Source',
+      section: 'source',
+      tabs: [
+        { tab: 'general', label: 'General', icon: <IconSettings size={14} /> },
+        ...(isBibleInput
+          ? [{ tab: 'bible' as const, label: input.source.song ? 'Song / Worship' : 'Bible / Scripture', icon: input.source.song ? <IconMusic size={14} /> : <IconBook size={14} /> }]
+          : []),
+        ...(isTextInput ? [{ tab: 'title' as const, label: 'Title Text & Data', icon: <IconType size={14} /> }] : []),
+        ...(hasVisualMediaSource && (input.kind === 'ndi' || Boolean(input.source.ndi))
+          ? [{ tab: 'ndi' as const, label: 'NDI® Stream', icon: <IconSignal size={14} /> }]
+          : []),
+        ...(hasVisualMediaSource && input.kind === 'playlist'
+          ? [{ tab: 'playlist' as const, label: 'Media Playlist', icon: <IconFolder size={14} /> }]
+          : [])
+      ]
+    },
+    {
+      label: 'Appearance',
+      section: 'appearance',
+      tabs: [
+        ...(hasVisualMediaSource || isBibleInput
+          ? [{ tab: 'position' as const, label: 'Position & Transform', icon: <IconMaximize size={14} /> }]
+          : []),
+        ...(hasVisualMediaSource
+          ? [
+              { tab: 'crop' as const, label: 'Crop', icon: <IconCut size={14} /> },
+              { tab: 'adjust' as const, label: 'Colour Adjust', icon: <IconSliders size={14} /> },
+              { tab: 'colourkey' as const, label: 'Colour Key / Chroma', icon: <IconPalette size={14} /> },
+              { tab: 'colourcorrection' as const, label: 'Colour Correction', icon: <IconSliders size={14} /> },
+              { tab: 'multiview' as const, label: 'Multi View', icon: <IconLayers size={14} /> }
+            ]
+          : [])
+      ]
+    },
+    {
+      label: 'Behavior',
+      section: 'behavior',
+      tabs: [
+        { tab: 'triggers', label: 'Triggers / Actions', icon: <IconZap size={14} /> },
+        ...(hasVisualMediaSource && (input.kind === 'camera' || Boolean(input.source.ptz))
+          ? [{ tab: 'ptz' as const, label: 'Virtual PTZ', icon: <IconCamera size={14} /> }]
+          : [])
+      ]
+    },
+    {
+      label: 'Output',
+      section: 'output',
+      tabs: [
+        { tab: 'audio', label: 'Audio & DSP', icon: <IconVolumeMax size={14} /> },
+        { tab: 'tally', label: 'Tally Light', icon: <IconSignal size={14} /> },
+        { tab: 'advanced', label: 'Advanced', icon: <IconSettings size={14} /> }
+      ]
+    }
+  ].filter((group) => group.tabs.length > 0) as Array<{
+    label: string
+    section: SettingsSection
+    tabs: SettingsTabDefinition[]
+  }>)
+
+  const renderSettingsTab = (definition: SettingsTabDefinition): React.JSX.Element => (
+    <button
+      key={definition.tab}
+      className={`vmix-settings-tab ${activeTab === definition.tab ? 'is-active' : ''}`}
+      onClick={() => setActiveTab(definition.tab)}
+    >
+      {definition.icon}
+      <span style={{ marginLeft: 6 }}>{definition.label}</span>
+      {definition.tab === 'multiview' && (input.source.multiview?.layers.filter((l) => l.enabled && l.inputId).length ?? 0) > 0 && (
+        <span style={{ marginLeft: 'auto', fontSize: 10, background: '#2563eb', color: '#fff', fontWeight: 700, padding: '1px 5px', borderRadius: 99 }}>
+          {input.source.multiview?.layers.filter((l) => l.enabled && l.inputId).length}
+        </span>
+      )}
+      {definition.tab === 'triggers' && inputTriggers.length > 0 && (
+        <span style={{ marginLeft: 'auto', fontSize: 10, background: '#10b981', color: '#000', fontWeight: 700, padding: '1px 5px', borderRadius: 99 }}>
+          {inputTriggers.length}
+        </span>
+      )}
+      {definition.tab === 'tally' && (isLiveOnProgram || isLiveOnPreview) && (
+        <span style={{ marginLeft: 'auto', width: 8, height: 8, borderRadius: '50%', background: isLiveOnProgram ? '#ef4444' : '#10b981' }} />
+      )}
+    </button>
+  )
 
   // Find layer for this input in preview scene, or first scene
   const previewScene = state.scenes.find((s) => s.id === state.switcher.previewSceneId)
@@ -615,14 +769,22 @@ export function VMixInputSettingsModal({
    * The dialog owns the preview canvas while it is open: the engine renders the
    * layer being edited into it every frame, so a drag, a slider or a preset shows
    * up immediately — position, crop, colour grade and chroma key included.
+   *
+   * The callback depends on `registerInputPreview` and not on the engine
+   * object, because React re-runs a canvas callback ref whenever the function
+   * identity changes. Depending on the whole engine meant the ref was detached
+   * and re-attached on every telemetry tick, which tore down and rebuilt the
+   * preview's WebGL compositor several times a second — the preview stuttered
+   * and flickered while every other surface stayed smooth.
    */
+  const { registerInputPreview } = engine
   const attachPreview = useCallback(
     (canvas: HTMLCanvasElement | null): void => {
-      engine.registerInputPreview(canvas ? input.id : null, canvas)
+      registerInputPreview(canvas ? input.id : null, canvas)
     },
-    [engine, input.id]
+    [registerInputPreview, input.id]
   )
-  useEffect(() => () => engine.registerInputPreview(null, null), [engine])
+  useEffect(() => () => registerInputPreview(null, null), [registerInputPreview])
 
   const beginDrag =
     (mode: 'move' | 'resize', handle: ResizeHandle = 'se') =>
@@ -886,12 +1048,18 @@ export function VMixInputSettingsModal({
       <div
         className="vmix-input-preview__frame"
         ref={previewFrameRef}
-        style={{ aspectRatio: `${state.output.width} / ${state.output.height}` }}
+        // Keep the preview compositor at a stable native 16:9 surface. The
+        // output resolution remains the project setting; only this editor
+        // canvas is intentionally fixed for smooth interaction.
+        style={{ aspectRatio: '16 / 9' }}
       >
         <canvas
           ref={attachPreview}
-          width={480}
-          height={270}
+          // Keep the interactive settings preview lightweight; the CSS frame
+          // scales this native 16:9 surface while the engine uploads far fewer
+          // pixels per decoded video frame.
+          width={320}
+          height={180}
           className="vmix-input-preview__canvas"
         />
         <div
@@ -1902,154 +2070,22 @@ export function VMixInputSettingsModal({
               >
                 {input.name}
               </div>
-              <div style={{ fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.3 }}>
-                {input.kind} Source
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 9.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.3 }}>
+                <span>{input.kind} Source</span>
+                <span style={{ color: '#38bdf8', fontWeight: 800, letterSpacing: 0.5 }}>•</span>
+                <span style={{ color: '#e2e8f0', fontWeight: 800 }}>
+                  Settings profile: {settingsProfile === 'audio' ? 'Audio' : settingsProfile === 'text' ? 'Text/Graphics' : settingsProfile === 'scripture' ? 'Scripture' : 'Visual Media'}
+                </span>
               </div>
             </div>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'general' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('general')}
-            >
-              <IconSettings size={14} style={{ marginRight: 6 }} /> General
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'position' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('position')}
-            >
-              <IconMaximize size={14} style={{ marginRight: 6 }} /> Position & Transform
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'crop' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('crop')}
-            >
-              <IconCut size={14} style={{ marginRight: 6 }} /> Crop
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'adjust' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('adjust')}
-            >
-              <IconSliders size={14} style={{ marginRight: 6 }} /> Colour Adjust
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'colourkey' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('colourkey')}
-            >
-              <IconPalette size={14} style={{ marginRight: 6 }} /> Colour Key / Chroma
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'colourcorrection' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('colourcorrection')}
-            >
-              <IconSliders size={14} style={{ marginRight: 6 }} /> Colour Correction
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'multiview' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('multiview')}
-            >
-              <IconLayers size={14} style={{ marginRight: 6 }} /> Multi View
-              {(input.source.multiview?.layers.filter((l) => l.enabled && l.inputId).length ?? 0) > 0 && (
-                <span
-                  style={{
-                    marginLeft: 'auto',
-                    fontSize: 10,
-                    background: '#2563eb',
-                    color: '#fff',
-                    fontWeight: 700,
-                    padding: '1px 5px',
-                    borderRadius: 99
-                  }}
-                >
-                  {input.source.multiview?.layers.filter((l) => l.enabled && l.inputId).length}
-                </span>
-              )}
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'triggers' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('triggers')}
-            >
-              <IconZap size={14} style={{ marginRight: 6 }} /> Triggers / Actions
-              {inputTriggers.length > 0 && (
-                <span
-                  style={{
-                    marginLeft: 'auto',
-                    fontSize: 10,
-                    background: '#10b981',
-                    color: '#000',
-                    fontWeight: 700,
-                    padding: '1px 5px',
-                    borderRadius: 99
-                  }}
-                >
-                  {inputTriggers.length}
-                </span>
-              )}
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'tally' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('tally')}
-            >
-              <IconSignal size={14} style={{ marginRight: 6 }} /> Tally Light
-              {isLiveOnProgram ? (
-                <span style={{ marginLeft: 'auto', width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
-              ) : isLiveOnPreview ? (
-                <span style={{ marginLeft: 'auto', width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
-              ) : null}
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'ptz' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('ptz')}
-            >
-              <IconCamera size={14} style={{ marginRight: 6 }} /> Virtual PTZ
-            </button>
-            <button
-              className={`vmix-settings-tab ${activeTab === 'advanced' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('advanced')}
-            >
-              <IconSettings size={14} style={{ marginRight: 6 }} /> Advanced
-            </button>
-            {(input.kind === 'ndi' || Boolean(input.source.ndi)) && (
-              <button
-                className={`vmix-settings-tab ${activeTab === 'ndi' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('ndi')}
-              >
-                <IconSignal size={14} style={{ marginRight: 6 }} /> NDI® Stream
-              </button>
-            )}
-            {input.kind === 'playlist' && (
-              <button
-                className={`vmix-settings-tab ${activeTab === 'playlist' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('playlist')}
-              >
-                <IconFolder size={14} style={{ marginRight: 6 }} /> Media Playlist
-              </button>
-            )}
-            {(Boolean(input.source.scripture) || Boolean(input.source.song)) && (
-              <button
-                className={`vmix-settings-tab ${activeTab === 'bible' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('bible')}
-              >
-                {input.source.song ? (
-                  <IconMusic size={14} style={{ marginRight: 6 }} />
-                ) : (
-                  <IconBook size={14} style={{ marginRight: 6 }} />
-                )}
-                {input.source.song ? 'Song / Worship' : 'Bible / Scripture'}
-              </button>
-            )}
-            {(input.kind === 'title' || Boolean(input.source.title)) && (
-              <button
-                className={`vmix-settings-tab ${activeTab === 'title' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('title')}
-              >
-                <IconType size={14} style={{ marginRight: 6 }} /> Title Text & Data
-              </button>
-            )}
-            <button
-              className={`vmix-settings-tab ${activeTab === 'audio' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('audio')}
-            >
-              <IconVolumeMax size={14} style={{ marginRight: 6 }} /> Audio & DSP
-            </button>
+            {settingsTabGroups.map((group) => (
+              <div key={group.section} style={{ paddingTop: 8 }}>
+                <div style={{ padding: '0 12px 4px', color: '#64748b', fontSize: 9, fontWeight: 800, letterSpacing: 0.8, textTransform: 'uppercase' }}>
+                  {group.label}
+                </div>
+                {group.tabs.map(renderSettingsTab)}
+              </div>
+            ))}
 
             {/* Copy From button pinned at bottom of sidebar (vMix User Guide p. 82-83) */}
             <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid #1f2937' }}>
@@ -4549,41 +4585,64 @@ export function VMixInputSettingsModal({
                       <div className="vmix-control-card-title" style={{ margin: 0, color: '#38bdf8' }}>
                         ⚡ GT Title: {gtPreset.name} ({gtPreset.category})
                       </div>
-                      <select
-                        value={gtPreset.id}
-                        onChange={(e) => {
-                          const next = findGtPreset(e.target.value)
-                          if (next) {
-                            dispatch({
-                              type: 'input/patch',
-                              inputId: input.id,
-                              patch: {
-                                source: {
-                                  ...input.source,
-                                  titleTemplateId: next.id,
-                                  gtData: {
-                                    ...next.defaultData,
-                                    headline: gtData.headline || next.headline,
-                                    description: gtData.description || next.description,
-                                    primaryColor: next.primaryColor,
-                                    accentColor: next.accentColor,
-                                    backgroundColor: next.backgroundColor
+                      <span style={{ fontSize: 10, color: '#64748b' }}>Choose a template below</span>
+                    </div>
+
+                    <div className="vmix-title-settings-category-grid" role="tablist" aria-label="Title categories">
+                      {GT_CATEGORIES.map((category) => (
+                        <button
+                          key={category}
+                          type="button"
+                          className={`vmix-btn-small ${titleCategory === category ? 'is-active' : ''}`}
+                          onClick={() => setTitleCategory(category)}
+                          role="tab"
+                          aria-selected={titleCategory === category}
+                        >
+                          {category.replace('GT ', '')}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="vmix-title-settings-template-grid" role="listbox" aria-label="Title templates">
+                      {getGtPresetsByCategory(titleCategory).map((preset) => {
+                        const isSelected = gtPreset.id === preset.id
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`vmix-title-settings-template ${isSelected ? 'is-selected' : ''}`}
+                            onClick={() => {
+                              dispatch({
+                                type: 'input/patch',
+                                inputId: input.id,
+                                patch: {
+                                  source: {
+                                    ...input.source,
+                                    titleTemplateId: preset.id,
+                                    gtData: {
+                                      ...preset.defaultData,
+                                      headline: gtData.headline || preset.headline,
+                                      description: gtData.description || preset.description,
+                                      primaryColor: preset.primaryColor,
+                                      accentColor: preset.accentColor,
+                                      backgroundColor: preset.backgroundColor
+                                    }
                                   }
                                 }
-                              }
-                            })
-                          }
-                        }}
-                        style={{ fontSize: 11, background: '#090d16', border: '1px solid #38bdf8', color: '#f8fafc', padding: '3px 8px', borderRadius: 4 }}
-                      >
-                        <optgroup label="Switch GT Template">
-                          {GT_TITLE_PRESETS.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.category}: {p.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      </select>
+                              })
+                            }}
+                            role="option"
+                            aria-selected={isSelected}
+                          >
+                            <span className="vmix-title-settings-template__swatch" style={{ background: preset.accentColor }} />
+                            <span>
+                              <strong>{preset.name}</strong>
+                              <small>{preset.category}</small>
+                            </span>
+                            {isSelected && <b>✓</b>}
+                          </button>
+                        )
+                      })}
                     </div>
 
                     {/* Content Fields: Headline & Subtitle */}
@@ -5692,6 +5751,36 @@ export function VMixInputSettingsModal({
                       </div>
                     </div>
 
+                    <div className="vmix-control-card">
+                      <div className="vmix-control-card-title">Presentation Styling</div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                        <div className="vmix-form-group">
+                          <label>Background Preset</label>
+                          <select className="vmix-select" value={input.source.scripture.backgroundPreset ?? 'nebula'} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, backgroundPreset: e.target.value as any } } } })}>
+                            <option value="nebula">Nebula Purple</option><option value="midnight">Midnight Navy</option><option value="emerald">Emerald Sanctuary</option><option value="warm-paper">Warm Parchment</option><option value="royal">Royal Violet</option>
+                          </select>
+                        </div>
+                        <div className="vmix-form-group">
+                          <label>Background Image Path</label>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <input className="vmix-input" value={input.source.scripture.backgroundImagePath ?? ''} placeholder="Optional image path" onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, backgroundImagePath: e.target.value || undefined } } } })} />
+                            <button type="button" className="vmix-preset-btn" onClick={async () => { const file = await window.openmix?.pickFile?.({ title: 'Choose Bible Background', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif'] }] }); if (file) dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, backgroundImagePath: file } } } }) }}>Browse</button>
+                          </div>
+                        </div>
+                        <div className="vmix-form-group"><label>Background Color</label><input type="color" value={input.source.scripture.backgroundColor ?? '#1e0c4c'} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, backgroundColor: e.target.value } } } })} /></div>
+                        <div className="vmix-form-group"><label>Accent Color</label><input type="color" value={input.source.scripture.accentColor ?? '#f59e0b'} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, accentColor: e.target.value } } } })} /></div>
+                        <div className="vmix-form-group"><label>Text Color</label><input type="color" value={input.source.scripture.textColor ?? '#ffffff'} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, textColor: e.target.value } } } })} /></div>
+                        <div className="vmix-form-group"><label>Typeface</label><select className="vmix-select" value={input.source.scripture.fontFamily ?? 'Segoe UI'} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, fontFamily: e.target.value } } } })}><option>Segoe UI</option><option>Arial</option><option>Inter</option><option>Georgia</option><option>system-ui</option></select></div>
+                        <div className="vmix-form-group"><label>Weight</label><select className="vmix-select" value={input.source.scripture.fontWeight ?? 700} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, fontWeight: Number(e.target.value) } } } })}><option value={600}>Semibold</option><option value={700}>Bold</option><option value={800}>Extra Bold</option></select></div>
+                        <div className="vmix-form-group"><label>Font Size (0 = Auto)</label><input type="number" min={0} max={120} className="vmix-input" value={input.source.scripture.fontSize ?? 0} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, fontSize: Number(e.target.value) || undefined } } } })} /></div>
+                        <div className="vmix-form-group"><label>Lower-third Template</label><select className="vmix-select" value={input.source.scripture.lowerThirdStyle ?? 'scripture-card'} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, lowerThirdStyle: e.target.value as any } } } })}><option value="scripture-card">Scripture Card</option><option value="broadcast-bar">Broadcast Bar</option><option value="pill">Soft Pill</option><option value="minimal">Minimal Text</option><option value="split-accent">Split Accent</option></select></div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 16, marginTop: 10 }}>
+                        <label><input type="checkbox" checked={input.source.scripture.showReference !== false} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, showReference: e.target.checked } } } })} /> Show reference</label>
+                        <label><input type="checkbox" checked={input.source.scripture.showTranslation !== false} onChange={(e) => dispatch({ type: 'input/patch', inputId: input.id, patch: { source: { ...input.source, scripture: { ...input.source.scripture, showTranslation: e.target.checked } } } })} /> Show version</label>
+                      </div>
+                    </div>
+
                     {/* AI Sermon Theme & Quick Scripture Assistant */}
                     <div className="vmix-control-card">
                       <div className="vmix-control-card-title">AI Scripture Assistant & Thematic Lookup</div>
@@ -6373,6 +6462,51 @@ export function VMixInputSettingsModal({
                 <h3 className="vmix-section-heading">Audio Channel Settings</h3>
                 {audioChannel ? (
                   <>
+                    <div className="vmix-control-card vmix-audio-quick-card">
+                      <div className="vmix-control-card-title">Quick Audio Cleanup</div>
+                      <div className="vmix-audio-plugin-row">
+                        <div>
+                          <strong>Voice Clean</strong>
+                          <span>Low-latency noise gate for microphones and speech</span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`vmix-dialog-btn ${audioChannel.plugins?.some((plugin) => plugin.id === 'voice-clean' && plugin.enabled) ? 'is-active' : ''}`}
+                          onClick={() => {
+                            const isEnabled = audioChannel.plugins?.some((plugin) => plugin.id === 'voice-clean' && plugin.enabled) ?? false
+                            if (!audioChannel.plugins?.some((plugin) => plugin.id === 'voice-clean')) {
+                              dispatch({ type: 'audio/addPlugin', inputId: input.id, plugin: { id: 'voice-clean', name: 'Voice Clean', kind: 'voice-clean', enabled: true } })
+                            } else {
+                              dispatch({ type: 'audio/togglePlugin', inputId: input.id, pluginId: 'voice-clean' })
+                            }
+                            dispatch({ type: 'audio/setNoiseGate', inputId: input.id, noiseGate: { enabled: !isEnabled, threshold: audioChannel.noiseGate?.threshold ?? -42, reduction: audioChannel.noiseGate?.reduction ?? 0.82 } })
+                          }}
+                        >
+                          {audioChannel.plugins?.some((plugin) => plugin.id === 'voice-clean' && plugin.enabled) ? 'On' : 'Off'}
+                        </button>
+                      </div>
+                      <div className="vmix-audio-plugin-row">
+                        <div>
+                          <strong>Gate strength</strong>
+                          <span>Reduce room noise between words</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={1}
+                          step={0.05}
+                          value={audioChannel.noiseGate?.reduction ?? 0.82}
+                          onChange={(e) => dispatch({ type: 'audio/setNoiseGate', inputId: input.id, noiseGate: { enabled: audioChannel.noiseGate?.enabled ?? true, threshold: audioChannel.noiseGate?.threshold ?? -42, reduction: Number(e.target.value) } })}
+                        />
+                      </div>
+                      <div className="vmix-audio-plugin-row">
+                        <div><strong>Plugins</strong><span>Custom slots are kept sandboxed and opt-in.</span></div>
+                        <button type="button" className="vmix-dialog-btn" onClick={async () => {
+                          const path = await window.openmix?.pickFile?.({ title: 'Add Audio Plugin Slot', filters: [{ name: 'Plugin Manifests', extensions: ['json', 'js'] }] })
+                          if (path) dispatch({ type: 'audio/addPlugin', inputId: input.id, plugin: { id: `custom-${Date.now()}`, name: path.split(/[/\\]/).pop() || 'Custom Plugin', kind: 'custom', enabled: false, path } })
+                        }}>Add…</button>
+                      </div>
+                    </div>
                     <div className="vmix-control-card">
                       <div className="vmix-control-card-title">Gain, Pan & Lip-Sync</div>
                       <PrecisionScrubber

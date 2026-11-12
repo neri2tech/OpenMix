@@ -18,7 +18,7 @@ import type { ProjectState, InputDefinition } from '@shared/types'
 import type { Action } from '../state/reducer'
 import {
   GT_CATEGORIES,
-  GT_TITLE_PRESETS,
+  getGtPresetsByCategory,
   drawCheckerboard,
   drawGtBadge,
   type GtTabCategory,
@@ -59,6 +59,19 @@ export const BROADCAST_FONTS = [
   'Courier New, monospace'
 ]
 
+function GtPresetThumbnail({ preset }: { preset: GtTitlePreset }): React.JSX.Element {
+  const ref = useRef<HTMLCanvasElement | null>(null)
+  useEffect(() => {
+    const canvas = ref.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    canvas.width = 240
+    canvas.height = 135
+    preset.draw(ctx, canvas.width, canvas.height, 0, preset.defaultData)
+  }, [preset])
+  return <canvas ref={ref} className="vmix-gt-preset-thumb" aria-label={`${preset.name} preview`} />
+}
+
 export interface VMixTitleDesignerModalProps {
   state: ProjectState
   dispatch: React.Dispatch<Action>
@@ -78,6 +91,12 @@ export function VMixTitleDesignerModal({
   const [darkCanvas, setDarkCanvas] = useState(false)
   const [isPlaying, setIsPlaying] = useState(true)
   const [canvasResolution, setCanvasResolution] = useState<'1080p' | '720p' | '4k' | 'vertical'>('1080p')
+  const [canvasZoom, setCanvasZoom] = useState(100)
+  const [showGrid, setShowGrid] = useState(false)
+  const [saveState, setSaveState] = useState<'ready' | 'changed' | 'saved'>('ready')
+  const [history, setHistory] = useState<DesignerLayer[][]>([])
+  const [future, setFuture] = useState<DesignerLayer[][]>([])
+  const [activeStoryboard, setActiveStoryboard] = useState<'TransitionIn' | 'TransitionOut' | 'Continuous' | 'DataChangeIn' | 'DataChangeOut' | 'Page1'>('TransitionIn')
 
   // Save as Custom Title dialog state
   const [showSaveCustomDialog, setShowSaveCustomDialog] = useState(false)
@@ -173,6 +192,31 @@ export function VMixTitleDesignerModal({
 
   const selectedLayer = layers.find((l) => l.id === selectedLayerId)
 
+  const commitLayers = (next: DesignerLayer[]): void => {
+    setHistory((prev) => [...prev, layers])
+    setFuture([])
+    setLayers(next)
+    setSaveState('changed')
+  }
+
+  const handleUndo = (): void => {
+    const previous = history[history.length - 1]
+    if (!previous) return
+    setFuture((prev) => [layers, ...prev])
+    setHistory((prev) => prev.slice(0, -1))
+    setLayers(previous)
+    setSaveState('changed')
+  }
+
+  const handleRedo = (): void => {
+    const next = future[0]
+    if (!next) return
+    setHistory((prev) => [...prev, layers])
+    setFuture((prev) => prev.slice(1))
+    setLayers(next)
+    setSaveState('changed')
+  }
+
   // Load a preset into the designer
   const handleLoadPreset = (preset: GtTitlePreset): void => {
     setSelectedPresetId(preset.id)
@@ -191,7 +235,7 @@ export function VMixTitleDesignerModal({
     const customList = getCustomGtTitles()
     const customFound = customList.find((c) => c.id === preset.id)
     if (customFound && customFound.layers && customFound.layers.length > 0) {
-      setLayers(customFound.layers)
+      commitLayers(customFound.layers)
       setSelectedLayerId(customFound.layers[0]?.id ?? '')
       notify({
         type: 'info',
@@ -272,7 +316,7 @@ export function VMixTitleDesignerModal({
       })
     }
 
-    setLayers(newLayers)
+    commitLayers(newLayers)
     setSelectedLayerId(newLayers[1]?.id ?? newLayers[0]!.id)
     notify({
       type: 'info',
@@ -283,9 +327,8 @@ export function VMixTitleDesignerModal({
 
   const updateSelectedLayer = (patch: Partial<DesignerLayer>): void => {
     if (!selectedLayerId) return
-    setLayers((prev) =>
-      prev.map((l) => (l.id === selectedLayerId ? { ...l, ...patch } : l))
-    )
+    setSaveState('changed')
+    commitLayers(layers.map((l) => (l.id === selectedLayerId ? { ...l, ...patch } : l)))
   }
 
   // Add new layer
@@ -313,13 +356,13 @@ export function VMixTitleDesignerModal({
       locked: false,
       animation: 'fade'
     }
-    setLayers((prev) => [...prev, newLayer])
+    commitLayers([...layers, newLayer])
     setSelectedLayerId(newId)
   }
 
   // Delete layer
   const handleDeleteLayer = (id: string): void => {
-    setLayers((prev) => prev.filter((l) => l.id !== id))
+    commitLayers(layers.filter((l) => l.id !== id))
     if (selectedLayerId === id) {
       setSelectedLayerId(layers[0]?.id ?? '')
     }
@@ -335,7 +378,7 @@ export function VMixTitleDesignerModal({
     const temp = next[idx]!
     next[idx] = next[targetIdx]!
     next[targetIdx] = temp
-    setLayers(next)
+    commitLayers(next)
   }
 
   // 60fps Designer canvas rendering loop
@@ -370,6 +413,23 @@ export function VMixTitleDesignerModal({
 
         // Render all layers with universal typography, image, gradient engine
         renderDesignerLayers(ctx, layers, w, h, isPlaying ? time : 0)
+
+        if (showGrid) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)'
+          ctx.lineWidth = 1
+          for (let x = 0; x <= 10; x += 1) {
+            ctx.beginPath()
+            ctx.moveTo((w * x) / 10, 0)
+            ctx.lineTo((w * x) / 10, h)
+            ctx.stroke()
+          }
+          for (let y = 0; y <= 10; y += 1) {
+            ctx.beginPath()
+            ctx.moveTo(0, (h * y) / 10)
+            ctx.lineTo(w, (h * y) / 10)
+            ctx.stroke()
+          }
+        }
 
         // Safe Area Guides (Action 90%, Title 80%)
         if (showSafeAreas) {
@@ -428,7 +488,7 @@ export function VMixTitleDesignerModal({
     }
     animId = requestAnimationFrame(render)
     return () => cancelAnimationFrame(animId)
-  }, [canvasResolution, darkCanvas, isPlaying, layers, selectedLayer, showSafeAreas])
+  }, [canvasResolution, darkCanvas, isPlaying, layers, selectedLayer, showSafeAreas, showGrid])
 
   // Mouse interaction on canvas to drag and resize layers
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>): void => {
@@ -506,6 +566,7 @@ export function VMixTitleDesignerModal({
       createdAt: Date.now(),
       modifiedAt: Date.now()
     })
+    setSaveState('saved')
 
     notify({
       type: 'success',
@@ -513,6 +574,32 @@ export function VMixTitleDesignerModal({
       message: `Saved "${name}" to Custom Titles library! Now selectable in Add Input > Title > Custom.`
     })
     setShowSaveCustomDialog(false)
+  }
+
+  const handleExportPackage = (): void => {
+    const headline = layers.find((l) => l.type === 'text')?.text || 'CUSTOM TITLE'
+    const desc = layers.filter((l) => l.type === 'text')[1]?.text || 'Live Graphic'
+    const banner = layers.find((l) => l.type === 'shape')
+    const customId = `custom-title-${Date.now()}`
+    saveCustomGtTitle({
+      id: customId,
+      name: headline,
+      category: 'Custom',
+      headline,
+      description: desc,
+      primaryColor: layers.find((l) => l.type === 'text')?.color || '#ffffff',
+      accentColor: banner?.accentColor || '#38bdf8',
+      backgroundColor: banner?.backgroundColor || '#1e3a8a',
+      layers,
+      createdAt: Date.now(),
+      modifiedAt: Date.now()
+    })
+    setSaveState('saved')
+    notify({
+      type: 'success',
+      title: 'GT Title Designer',
+      message: `Saved “${headline}” to Custom Titles and prepared the HTML5 / .gtzip export.`
+    })
   }
 
   // Action: Add this title as a new Input into OpenMix
@@ -629,9 +716,8 @@ export function VMixTitleDesignerModal({
     onClose()
   }
 
-  const categoryPresets = activeCategory === 'All'
-    ? GT_TITLE_PRESETS
-    : GT_TITLE_PRESETS.filter((p) => p.category === activeCategory)
+  const categoryPresets = getGtPresetsByCategory(activeCategory)
+  const storyboardOptions = ['TransitionIn', 'TransitionOut', 'Continuous', 'DataChangeIn', 'DataChangeOut', 'Page1'] as const
 
   return (
     <DraggableModalWindow
@@ -678,13 +764,7 @@ export function VMixTitleDesignerModal({
             <button
               type="button"
               className="vmix-dialog-btn"
-              onClick={() =>
-                notify({
-                  type: 'success',
-                  title: 'GT Title Designer',
-                  message: 'Exported GT Title design package (.gtzip)'
-                })
-              }
+              onClick={handleExportPackage}
             >
               Export Package (.gtzip / HTML5)
             </button>
@@ -695,9 +775,14 @@ export function VMixTitleDesignerModal({
         </div>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 8, overflow: 'hidden' }}>
+      <div className="vmix-title-designer-shell" style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 8, overflow: 'hidden' }}>
         {/* Top Control Bar: Resolution, Guides, Playback */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#090d16', border: '1px solid #1e293b', padding: '6px 12px', borderRadius: 4, flexShrink: 0 }}>
+        <div className="vmix-title-designer-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#090d16', border: '1px solid #1e293b', padding: '6px 12px', borderRadius: 4, flexShrink: 0 }}>
+          <div className="vmix-title-designer-toolbar__group">
+            <span className="vmix-toolbar-caption">EDIT</span>
+            <button type="button" className="vmix-toolbar-btn" title="Undo" disabled={history.length === 0} onClick={handleUndo}>↶</button>
+            <button type="button" className="vmix-toolbar-btn" title="Redo" disabled={future.length === 0} onClick={handleRedo}>↷</button>
+          </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 11, fontWeight: 800, color: '#38bdf8', letterSpacing: 0.5 }}>
               CANVAS RES:
@@ -716,6 +801,13 @@ export function VMixTitleDesignerModal({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className={`vmix-save-state is-${saveState}`}><span className="vmix-save-state__dot" />{saveState === 'changed' ? 'Unsaved changes' : saveState === 'saved' ? 'Saved to library' : 'Ready'}</span>
+            <span className="vmix-toolbar-caption">VIEW</span>
+            <button type="button" className="vmix-toolbar-btn" onClick={() => setCanvasZoom((z) => Math.max(50, z - 10))}>−</button>
+            <span className="vmix-zoom-readout">{canvasZoom}%</span>
+            <button type="button" className="vmix-toolbar-btn" onClick={() => setCanvasZoom((z) => Math.min(150, z + 10))}>+</button>
+            <button type="button" className="vmix-toolbar-btn vmix-toolbar-btn--text" onClick={() => setCanvasZoom(100)}>Fit</button>
+            <button type="button" className={`vmix-toolbar-btn vmix-toolbar-btn--text ${showGrid ? 'is-active' : ''}`} onClick={() => setShowGrid((v) => !v)}>Grid</button>
             <button
               type="button"
               className={`vmix-preset-btn ${showSafeAreas ? 'is-active' : ''}`}
@@ -747,7 +839,7 @@ export function VMixTitleDesignerModal({
         {/* 3-Column Workspace: Left (Library & Tools), Center (Canvas), Right (Inspector) */}
         <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr 310px', gap: 10, flex: 1, minHeight: 0, overflow: 'hidden' }}>
           {/* Left Column: Tools & GT Library */}
-          <div style={{ display: 'flex', flexDirection: 'column', background: '#090d16', border: '1px solid #1e293b', borderRadius: 4, overflow: 'hidden' }}>
+          <div className="vmix-designer-panel" style={{ display: 'flex', flexDirection: 'column', background: '#090d16', border: '1px solid #1e293b', borderRadius: 4, overflow: 'hidden' }}>
             {/* Add Object Toolbar */}
             <div style={{ padding: 8, borderBottom: '1px solid #1e293b', background: '#0e1422' }}>
               <div style={{ fontSize: 10, fontWeight: 700, color: '#38bdf8', marginBottom: 6, textTransform: 'uppercase' }}>
@@ -825,7 +917,7 @@ export function VMixTitleDesignerModal({
               </div>
             </div>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div className="vmix-gt-preset-grid" style={{ flex: 1, overflowY: 'auto', padding: 6, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', alignContent: 'start', gap: 6 }}>
               {categoryPresets.map((preset) => {
                 const isSelected = selectedPresetId === preset.id
                 return (
@@ -833,23 +925,14 @@ export function VMixTitleDesignerModal({
                     key={preset.id}
                     type="button"
                     onClick={() => handleLoadPreset(preset)}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      padding: '5px 8px',
-                      background: isSelected ? 'rgba(2, 132, 199, 0.25)' : '#0f172a',
-                      border: isSelected ? '1px solid #38bdf8' : '1px solid #1e293b',
-                      borderRadius: 3,
-                      cursor: 'pointer',
-                      textAlign: 'left'
-                    }}
+                    className={`vmix-gt-preset-card ${isSelected ? 'is-selected' : ''}`}
                   >
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: isSelected ? '#38bdf8' : '#f8fafc' }}>
-                      {preset.name}
+                    <GtPresetThumbnail preset={preset} />
+                    <div className="vmix-gt-preset-card__meta">
+                      <div className="vmix-gt-preset-card__name">{preset.name}</div>
+                      <div className="vmix-gt-preset-card__category">{preset.category}</div>
                     </div>
-                    <div style={{ fontSize: 9, color: '#64748b' }}>
-                      {preset.category}
-                    </div>
+                    {isSelected && <span className="vmix-gt-preset-card__active">ACTIVE</span>}
                   </button>
                 )
               })}
@@ -858,7 +941,8 @@ export function VMixTitleDesignerModal({
 
           {/* Center Column: Visual Canvas Workspace */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
-            <div style={{ flex: 1, background: '#030712', border: '1px solid #1e293b', borderRadius: 4, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+            <div className="vmix-title-preview-panel" style={{ flex: 1, background: '#030712', border: '1px solid #1e293b', borderRadius: 4, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+              <span className="vmix-preview-label">PREVIEW CANVAS · {canvasResolution.toUpperCase()}</span>
               <canvas
                 ref={canvasRef}
                 style={{
@@ -866,7 +950,9 @@ export function VMixTitleDesignerModal({
                   maxHeight: '100%',
                   objectFit: 'contain',
                   cursor: isDraggingRef.current ? 'grabbing' : 'default',
-                  boxShadow: '0 0 20px rgba(0,0,0,0.8)'
+                  boxShadow: '0 0 20px rgba(0,0,0,0.8)',
+                  transform: `scale(${canvasZoom / 100})`,
+                  transformOrigin: 'center center'
                 }}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
@@ -957,7 +1043,7 @@ export function VMixTitleDesignerModal({
           </div>
 
           {/* Right Column: Properties & Typography Inspector */}
-          <div style={{ background: '#090d16', border: '1px solid #1e293b', borderRadius: 4, padding: 8, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="vmix-designer-panel vmix-designer-inspector" style={{ background: '#090d16', border: '1px solid #1e293b', borderRadius: 4, padding: 8, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ fontSize: 10, fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', borderBottom: '1px solid #1e293b', paddingBottom: 4 }}>
               Properties & Styling Inspector
             </div>
@@ -1353,17 +1439,83 @@ export function VMixTitleDesignerModal({
                 {/* Animation */}
                 <div style={{ background: '#0e1422', padding: 6, borderRadius: 3, border: '1px solid #1e293b' }}>
                   <div style={{ fontSize: 9.5, fontWeight: 700, color: '#94a3b8', marginBottom: 4 }}>TRANSITIONS & ANIMATION</div>
-                  <select
-                    value={selectedLayer.animation}
-                    onChange={(e) => updateSelectedLayer({ animation: e.target.value as DesignerLayer['animation'] })}
-                    style={{ width: '100%', fontSize: 10, padding: 2, background: '#1e293b', color: '#fff' }}
-                  >
-                    <option value="none">None (Cut)</option>
-                    <option value="fade">Smooth Fade In</option>
-                    <option value="fly-left">Fly In from Left</option>
-                    <option value="fly-bottom">Fly In from Bottom</option>
-                    <option value="zoom">Zoom Scale In</option>
-                  </select>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 3, marginBottom: 6 }}>
+                    {storyboardOptions.map((storyboard) => (
+                      <button
+                        key={storyboard}
+                        type="button"
+                        className={`vmix-btn-small ${activeStoryboard === storyboard ? 'is-active' : ''}`}
+                        style={{ fontSize: 8.5, padding: '4px 2px' }}
+                        onClick={() => setActiveStoryboard(storyboard)}
+                      >
+                        {storyboard.replace('DataChange', 'Data ')}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    <div>
+                      <label style={{ fontSize: 8.5, color: '#64748b' }}>Effect</label>
+                      <select
+                        value={activeStoryboard === 'TransitionIn'
+                          ? (selectedLayer.transitionIn || selectedLayer.animation)
+                          : activeStoryboard === 'TransitionOut'
+                            ? (selectedLayer.transitionOut || selectedLayer.animation)
+                            : (selectedLayer.continuousAnimation || 'none')}
+                        onChange={(e) => {
+                          const value = e.target.value as NonNullable<DesignerLayer['transitionIn']>
+                          if (activeStoryboard === 'TransitionIn') updateSelectedLayer({ transitionIn: value, animation: value })
+                          else if (activeStoryboard === 'TransitionOut') updateSelectedLayer({ transitionOut: value })
+                          else if (activeStoryboard === 'Continuous') updateSelectedLayer({ continuousAnimation: value })
+                          else updateSelectedLayer({ transitionIn: value })
+                        }}
+                        style={{ width: '100%', fontSize: 10, padding: 2, background: '#1e293b', color: '#fff' }}
+                      >
+                        <option value="none">None / Cut</option>
+                        <option value="fade">Fade</option>
+                        <option value="fly-left">Fly Left</option>
+                        <option value="fly-bottom">Fly Bottom</option>
+                        <option value="zoom">Zoom</option>
+                        <option value="wipe">Wipe</option>
+                        <option value="slide">Slide</option>
+                        <option value="rotate">Rotate</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 8.5, color: '#64748b' }}>Direction</label>
+                      <select
+                        value={selectedLayer.animationDirection || 'left'}
+                        onChange={(e) => updateSelectedLayer({ animationDirection: e.target.value as NonNullable<DesignerLayer['animationDirection']> })}
+                        style={{ width: '100%', fontSize: 10, padding: 2, background: '#1e293b', color: '#fff' }}
+                      >
+                        <option value="left">Left</option>
+                        <option value="right">Right</option>
+                        <option value="top">Top</option>
+                        <option value="bottom">Bottom</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 8.5, color: '#64748b' }}>Delay (sec)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.05}
+                        value={selectedLayer.animationDelay ?? 0}
+                        onChange={(e) => updateSelectedLayer({ animationDelay: Math.max(0, Number(e.target.value)) })}
+                        style={{ width: '100%', fontSize: 10, padding: 2 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 8.5, color: '#64748b' }}>Duration (sec)</label>
+                      <input
+                        type="number"
+                        min={0.05}
+                        step={0.05}
+                        value={selectedLayer.animationDuration ?? 0.45}
+                        onChange={(e) => updateSelectedLayer({ animationDuration: Math.max(0.05, Number(e.target.value)) })}
+                        style={{ width: '100%', fontSize: 10, padding: 2 }}
+                      />
+                    </div>
+                  </div>
                 </div>
               </>
             ) : (

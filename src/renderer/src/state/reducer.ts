@@ -27,6 +27,7 @@ import {
   type SceneTrigger,
   type StreamSettings,
   type StreamChannelConfig,
+  type StreamProfile,
   type SwitcherState,
   defaultStreamChannels,
   type TitlePayload,
@@ -116,6 +117,7 @@ export type Action =
   | { type: 'overlay/toggle'; channel: number; inputId: InputId }
   | { type: 'overlay/clear'; channel: number }
   | { type: 'overlay/allOff' }
+  | { type: 'overlay/allOn' }
   | { type: 'overlay/setInput'; channel: number; inputId: InputId | null }
   | { type: 'overlay/setRect'; channel: number; rect: Rect }
   | { type: 'overlay/setOpacity'; channel: number; opacity: number }
@@ -137,6 +139,9 @@ export type Action =
   | { type: 'audio/setPan'; inputId: InputId; pan: number }
   | { type: 'audio/setEq'; inputId: InputId; eq: import('@shared/types').AudioEqState }
   | { type: 'audio/setCompressor'; inputId: InputId; compressor: import('@shared/types').AudioCompressorState }
+  | { type: 'audio/setNoiseGate'; inputId: InputId; noiseGate: import('@shared/types').AudioNoiseGateState }
+  | { type: 'audio/togglePlugin'; inputId: InputId; pluginId: string }
+  | { type: 'audio/addPlugin'; inputId: InputId; plugin: import('@shared/types').AudioPluginState }
   | { type: 'audio/setBus'; inputId: InputId; bus: import('@shared/types').AudioBus }
   | { type: 'audio/toggleBus'; inputId: InputId; bus: import('@shared/types').AudioBus }
   | { type: 'audio/setBuses'; inputId: InputId; buses: import('@shared/types').AudioBus[] }
@@ -197,6 +202,9 @@ export type Action =
   | { type: 'output/set'; settings: Partial<OutputSettings> }
   | { type: 'stream/set'; settings: Partial<StreamSettings> }
   | { type: 'stream/channelSet'; channelId: number; patch: Partial<StreamChannelConfig> }
+  | { type: 'stream/channelsReplace'; channels: StreamChannelConfig[] }
+  | { type: 'stream/profileSave'; profile: StreamProfile }
+  | { type: 'stream/profileDelete'; name: string }
   | { type: 'record/set'; settings: Partial<RecordSettings>; channel?: 1 | 2 }
   | { type: 'fullscreen/set'; settings: Partial<import('@shared/types').FullscreenSettings> }
   /* interface */
@@ -494,6 +502,22 @@ export function reducer(state: ProjectState, action: Action): ProjectState {
             : target
         )
       }
+      // Audio-device inputs are live sources: placing one on Program should
+      // immediately feed the Master bus. File/video inputs keep their
+      // operator-controlled mute/AFV state so taking a picture never silently
+      // changes an existing mix.
+      const selectedInput = state.inputs.find((input) => input.id === action.inputId)
+      if (selectedInput?.kind === 'audio' && !nextState.audio.channels.some((channel) => channel.inputId === action.inputId)) {
+        return applyAfvRouting({
+          ...nextState,
+          audio: addChannel(nextState.audio, {
+            ...createChannel(action.inputId),
+            afv: true,
+            afvMuted: false,
+            muted: false
+          })
+        }, programSceneId)
+      }
       return applyAfvRouting(nextState, programSceneId)
     }
 
@@ -656,6 +680,17 @@ export function reducer(state: ProjectState, action: Action): ProjectState {
       return applyAfvRouting(nextState, nextState.switcher.programSceneId)
     }
 
+    case 'overlay/allOn': {
+      const nextState: ProjectState = {
+        ...state,
+        overlays: state.overlays.map((overlay) => ({
+          ...overlay,
+          active: Boolean(overlay.inputId)
+        }))
+      }
+      return applyAfvRouting(nextState, nextState.switcher.programSceneId)
+    }
+
     case 'overlay/setInput': {
       const nextState: ProjectState = {
         ...state,
@@ -813,6 +848,30 @@ export function reducer(state: ProjectState, action: Action): ProjectState {
         ...state,
         audio: updateChannel(state.audio, action.inputId, { compressor: action.compressor })
       }
+
+    case 'audio/setNoiseGate':
+      return {
+        ...state,
+        audio: updateChannel(state.audio, action.inputId, { noiseGate: action.noiseGate })
+      }
+
+    case 'audio/togglePlugin': {
+      const channel = state.audio.channels.find((c) => c.inputId === action.inputId)
+      const plugins = channel?.plugins ?? []
+      return {
+        ...state,
+        audio: updateChannel(state.audio, action.inputId, {
+          plugins: plugins.map((plugin) => plugin.id === action.pluginId ? { ...plugin, enabled: !plugin.enabled } : plugin)
+        })
+      }
+    }
+
+    case 'audio/addPlugin': {
+      const channel = state.audio.channels.find((c) => c.inputId === action.inputId)
+      const plugins = channel?.plugins ?? []
+      if (plugins.some((plugin) => plugin.id === action.plugin.id)) return state
+      return { ...state, audio: updateChannel(state.audio, action.inputId, { plugins: [...plugins, action.plugin] }) }
+    }
 
     case 'audio/masterGain':
       return {
@@ -1346,11 +1405,59 @@ export function reducer(state: ProjectState, action: Action): ProjectState {
             fps: ch1.fps,
             keyframeIntervalSec: ch1.keyframeIntervalSec,
             audioCodec: ch1.audioCodec,
-            audioSampleRate: ch1.audioSampleRate
+            audioSampleRate: ch1.audioSampleRate,
+            useHardwareEncoder: ch1.useHardwareEncoder ?? state.stream.useHardwareEncoder,
+            overlayMode:
+              action.channelId === 1 && action.patch.overlayMode
+                ? action.patch.overlayMode
+                : state.stream.overlayMode
           }
         : state.stream
       return { ...state, streams: channels, stream: nextStream }
     }
+
+    case 'stream/channelsReplace': {
+      const ch1 = action.channels.find((c) => c.id === 1)
+      return {
+        ...state,
+        streams: action.channels,
+        stream: ch1
+          ? {
+              ...state.stream,
+              url: ch1.url,
+              streamKey: ch1.streamKey,
+              videoBitrate: ch1.videoBitrate,
+              audioBitrate: ch1.audioBitrate,
+              encoderPreset: ch1.encoderPreset,
+              videoCodec: ch1.videoCodec,
+              width: ch1.width,
+              height: ch1.height,
+              fps: ch1.fps,
+              keyframeIntervalSec: ch1.keyframeIntervalSec,
+              audioCodec: ch1.audioCodec,
+              audioSampleRate: ch1.audioSampleRate,
+              useHardwareEncoder: ch1.useHardwareEncoder ?? state.stream.useHardwareEncoder
+            }
+          : state.stream
+      }
+    }
+
+    case 'stream/profileSave': {
+      const profiles = (state.streamProfiles ?? []).filter((p) => p.name !== action.profile.name)
+      return {
+        ...state,
+        streamProfiles: [
+          ...profiles,
+          { name: action.profile.name, channels: action.profile.channels.map((c) => ({ ...c })) }
+        ]
+      }
+    }
+
+    case 'stream/profileDelete':
+      return {
+        ...state,
+        streamProfiles: (state.streamProfiles ?? []).filter((p) => p.name !== action.name)
+      }
 
     case 'record/set': {
       if (action.channel === 2) {

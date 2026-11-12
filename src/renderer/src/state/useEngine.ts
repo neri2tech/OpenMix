@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { NO_CROP, type InputDefinition, type Layer, type ProjectState, type Scene, type OverlayEffect } from '@shared/types'
 import { expandMultiViewScene, fitLayerUv } from '@engine/scene'
 import { Compositor, naturalSize, type CompositorStats } from '../gl/compositor'
@@ -9,6 +9,43 @@ export interface RenderStats {
   fps: number
   lastFrameMs: number
   failedInputs: string[]
+}
+
+/**
+ * Live render telemetry, republished once a second.
+ *
+ * Kept apart from the media snapshot because it changes on every tick: a
+ * component that only needs to know "which sources are open" must not be
+ * re-rendered once a second just because the FPS counter moved.
+ */
+export interface EngineStatsSnapshot {
+  stats: RenderStats
+}
+
+/**
+ * Which sources are open, and whether the compositor came up at all.
+ *
+ * This changes only when an input is added, removed or fails to acquire, so
+ * subscribing to it is cheap.
+ */
+export interface EngineMediaSnapshot {
+  failures: Map<string, string>
+  sources: Map<string, VideoSource>
+  sourcesRevision: number
+  started: boolean
+  initError: string | null
+}
+
+const EMPTY_STATS_SNAPSHOT: EngineStatsSnapshot = {
+  stats: { fps: 0, lastFrameMs: 0, failedInputs: [] }
+}
+
+const EMPTY_MEDIA_SNAPSHOT: EngineMediaSnapshot = {
+  failures: new Map(),
+  sources: new Map(),
+  sourcesRevision: 0,
+  started: false,
+  initError: null
 }
 
 /**
@@ -64,6 +101,19 @@ export interface Engine {
    * operator drags and grades against the real picture. Pass null to detach.
    */
   registerInputPreview: (inputId: string | null, canvas: HTMLCanvasElement | null) => void
+  /**
+   * Subscribe to render telemetry (FPS, frame time). Returns an unsubscribe.
+   *
+   * The engine publishes telemetry outside React's render cycle, so the FPS
+   * readout can update once a second without re-rendering the operator's UI.
+   */
+  subscribeStats: (listener: () => void) => () => void
+  /** Current telemetry snapshot. Stable identity until the next tick. */
+  getStatsSnapshot: () => EngineStatsSnapshot
+  /** Subscribe to source/lifecycle changes (open sources, acquisition errors). */
+  subscribeMedia: (listener: () => void) => () => void
+  /** Current media snapshot. Stable identity until a source changes. */
+  getMediaSnapshot: () => EngineMediaSnapshot
 }
 
 /**
@@ -89,12 +139,63 @@ export function useEngine(state: ProjectState): Engine {
   const inputPreviewId = useRef<string | null>(null)
   const inputPreviewRef = useRef<Compositor | null>(null)
 
-  const [stats, setStats] = useState<RenderStats>({ fps: 0, lastFrameMs: 0, failedInputs: [] })
-  const [failures, setFailures] = useState<Map<string, string>>(new Map())
+  /**
+   * Telemetry lives outside React state on purpose.
+   *
+   * The FPS counter changes once a second. If that lived in `useState` here it
+   * would replace the whole `engine` object every second, and because the
+   * engine is passed down as a prop, every component in the app — including
+   * the input-settings dialog — would re-render once a second. Worse, the
+   * input-settings dialog registers its preview canvas through a callback ref
+   * that depends on the engine, so the WebGL compositor was destroyed and
+   * rebuilt on every one of those ticks, which is what made that preview
+   * stutter. Publishing snapshots through a store keeps the engine object's
+   * identity stable for the lifetime of the app.
+   */
+  const statsSnapshotRef = useRef<EngineStatsSnapshot>(EMPTY_STATS_SNAPSHOT)
+  const mediaSnapshotRef = useRef<EngineMediaSnapshot>(EMPTY_MEDIA_SNAPSHOT)
+  const statsListeners = useRef(new Set<() => void>())
+  const mediaListeners = useRef(new Set<() => void>())
+
+  const publishStats = useCallback((stats: RenderStats): void => {
+    statsSnapshotRef.current = { stats }
+    for (const listener of statsListeners.current) listener()
+  }, [])
+
+  const publishMedia = useCallback((patch: Partial<EngineMediaSnapshot>): void => {
+    mediaSnapshotRef.current = { ...mediaSnapshotRef.current, ...patch }
+    for (const listener of mediaListeners.current) listener()
+  }, [])
+
+  const subscribeStats = useCallback((listener: () => void): (() => void) => {
+    statsListeners.current.add(listener)
+    return () => {
+      statsListeners.current.delete(listener)
+    }
+  }, [])
+
+  const subscribeMedia = useCallback((listener: () => void): (() => void) => {
+    mediaListeners.current.add(listener)
+    return () => {
+      mediaListeners.current.delete(listener)
+    }
+  }, [])
+
+  const getStatsSnapshot = useCallback((): EngineStatsSnapshot => statsSnapshotRef.current, [])
+  const getMediaSnapshot = useCallback((): EngineMediaSnapshot => mediaSnapshotRef.current, [])
+
+  /**
+   * Lifecycle flags stay in React state: `started` flips exactly once and the
+   * source-acquisition effect keys off it, so a re-render is the cheapest way
+   * to schedule that effect. Neither value changes during a production, so
+   * this never reintroduces per-second churn.
+   */
   const [started, setStarted] = useState(false)
   const [initError, setInitError] = useState<string | null>(null)
-  const [sources, setSources] = useState<Map<string, VideoSource>>(new Map())
-  const [sourcesRevision, setSourcesRevision] = useState(0)
+  const startedRef = useRef(started)
+  const initErrorRef = useRef(initError)
+  startedRef.current = started
+  initErrorRef.current = initError
 
   stateRef.current = state
 
@@ -126,7 +227,13 @@ export function useEngine(state: ProjectState): Engine {
     }
     const needsCleanFeed = Boolean(
       stateRef.current.record?.overlayMode === 'no_overlays' ||
-      stateRef.current.fullscreen?.source === 'clean'
+      stateRef.current.record?.overlayMode === 'both' ||
+      stateRef.current.fullscreen?.source === 'clean' ||
+      stateRef.current.stream?.overlayMode === 'no_overlays' ||
+      stateRef.current.stream?.overlayMode === 'both' ||
+      stateRef.current.streams?.some(
+        (ch) => ch.enabled && (ch.overlayMode === 'no_overlays' || ch.overlayMode === 'both')
+      )
     )
     if (needsCleanFeed) {
       if (!cleanCanvasEl.current && typeof document !== 'undefined') {
@@ -154,7 +261,13 @@ export function useEngine(state: ProjectState): Engine {
 
   useEffect(() => {
     createCompositors()
-  }, [state.record?.overlayMode, state.fullscreen?.source, createCompositors])
+  }, [
+    state.record?.overlayMode,
+    state.fullscreen?.source,
+    state.stream?.overlayMode,
+    state.streams,
+    createCompositors
+  ])
 
   /* --------------------------------------------------- registry (once) */
 
@@ -316,12 +429,14 @@ export function useEngine(state: ProjectState): Engine {
       }
 
       if (cancelled) return
-      setFailures(
-        new Map(registry.entries().filter((e) => e.lastError).map((e) => [e.inputId, e.lastError!]))
-      )
-      // Publish the open sources so the audio engine can route their sound
-      setSources(new Map(registry.entries().map((e) => [e.inputId, e.source])))
-      setSourcesRevision((value) => value + 1)
+      // Publish the open sources so the audio engine can route their sound.
+      // The revision counter lets subscribers tell "same sources, new
+      // elements" apart from "nothing changed at all".
+      publishMedia({
+        failures: new Map(registry.entries().filter((e) => e.lastError).map((e) => [e.inputId, e.lastError!])),
+        sources: new Map(registry.entries().map((e) => [e.inputId, e.source])),
+        sourcesRevision: mediaSnapshotRef.current.sourcesRevision + 1
+      })
 
       // A source may still be preparing itself: a media file being converted for
       // playback hands over its real element only when that finishes. Re-publish
@@ -334,8 +449,10 @@ export function useEngine(state: ProjectState): Engine {
       if (pending.length > 0) {
         void Promise.allSettled(pending).then(() => {
           if (cancelled) return
-          setSources(new Map(registry.entries().map((e) => [e.inputId, e.source])))
-          setSourcesRevision((value) => value + 1)
+          publishMedia({
+            sources: new Map(registry.entries().map((e) => [e.inputId, e.source])),
+            sourcesRevision: mediaSnapshotRef.current.sourcesRevision + 1
+          })
         })
       }
     })()
@@ -344,9 +461,18 @@ export function useEngine(state: ProjectState): Engine {
       cancelled = true
     }
     // inputKey captures every field that changes acquisition.
-  }, [inputKey, started])
+  }, [inputKey, started, publishMedia])
 
   /* ------------------------------------- synchronize playback & pause state */
+
+  /**
+   * Current source revision, read at render time.
+   *
+   * The engine's media snapshot is republished whenever a source hands over
+   * its media element, and the app re-renders on that, so this value changes
+   * exactly when the playback-sync effect below has to run again.
+   */
+  const sourcesRevision = mediaSnapshotRef.current.sourcesRevision
 
   useEffect(() => {
     const registry = registryRef.current
@@ -499,14 +625,17 @@ export function useEngine(state: ProjectState): Engine {
           }
         }
 
+        // The preview monitor keeps running while the input-settings dialog is
+        // open. The dialog is a floating, non-blocking panel — it does not
+        // cover the monitors or the input grid — so the operator still needs
+        // the live preview and the running input tiles while editing.
         if (preview) {
           preview.resize(current.output)
           // Overlays are rendered on Program only, never on Preview monitor.
           preview.render(previewScene, previewScene, null, 1, [])
         }
 
-        const isSettingsPreviewActive = Boolean(inputPreviewRef.current && inputPreviewId.current)
-        drawThumbnails2D(current.inputs, thumbnailContexts.current, registry, isSettingsPreviewActive)
+        drawThumbnails2D(current.inputs, thumbnailContexts.current, registry)
         drawInputPreview(
           current,
           inputPreviewRef.current,
@@ -521,7 +650,7 @@ export function useEngine(state: ProjectState): Engine {
         const programStats: CompositorStats | null = programRef.current
           ? programRef.current.getStats()
           : null
-        setStats({
+        publishStats({
           fps: (frames * 1000) / (now - lastReport),
           lastFrameMs: programStats?.lastFrameMs ?? 0,
           failedInputs: programStats?.failedInputs ?? []
@@ -535,14 +664,25 @@ export function useEngine(state: ProjectState): Engine {
 
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [started])
+  }, [started, publishStats])
 
   const getProgramCanvas = useCallback(() => programCanvasEl.current, [])
   const getPreviewCanvas = useCallback(() => previewCanvasEl.current, [])
   const getCleanCanvas = useCallback(() => cleanCanvasEl.current, [])
 
-  return useMemo(
-    () => ({
+  /**
+   * The engine object is built once and never replaced.
+   *
+   * Every function on it is a stable `useCallback`, and the volatile readings
+   * are getters that resolve against the live snapshots. Because the identity
+   * never changes, consumers can safely put it in effect dependency arrays
+   * and use it as a canvas callback ref: React will not detach and re-attach
+   * those refs, so nothing gets torn down and rebuilt behind the operator's
+   * back.
+   */
+  const engineRef = useRef<Engine | null>(null)
+  if (engineRef.current === null) {
+    engineRef.current = {
       attachProgramCanvas,
       attachPreviewCanvas,
       registerThumbnail,
@@ -550,29 +690,51 @@ export function useEngine(state: ProjectState): Engine {
       getProgramCanvas,
       getPreviewCanvas,
       getCleanCanvas,
-      stats,
-      failures,
-      sources,
-      sourcesRevision,
-      started,
-      initError
-    }),
-    [
-      attachProgramCanvas,
-      attachPreviewCanvas,
-      registerThumbnail,
-      registerInputPreview,
-      getProgramCanvas,
-      getPreviewCanvas,
-      getCleanCanvas,
-      stats,
-      failures,
-      sources,
-      sourcesRevision,
-      started,
-      initError
-    ]
-  )
+      subscribeStats,
+      getStatsSnapshot,
+      subscribeMedia,
+      getMediaSnapshot,
+      get stats(): RenderStats {
+        return statsSnapshotRef.current.stats
+      },
+      get failures(): Map<string, string> {
+        return mediaSnapshotRef.current.failures
+      },
+      get sources(): Map<string, VideoSource> {
+        return mediaSnapshotRef.current.sources
+      },
+      get sourcesRevision(): number {
+        return mediaSnapshotRef.current.sourcesRevision
+      },
+      get started(): boolean {
+        return startedRef.current
+      },
+      get initError(): string | null {
+        return initErrorRef.current
+      }
+    }
+  }
+
+  return engineRef.current
+}
+
+/**
+ * Subscribe to render telemetry (FPS, frame time).
+ *
+ * Use this instead of reading `engine.stats` directly when the component has
+ * to react to the numbers changing — the engine itself never re-renders the
+ * app, so only subscribers of this snapshot update.
+ */
+export function useEngineStats(engine: Engine): EngineStatsSnapshot {
+  return useSyncExternalStore(engine.subscribeStats, engine.getStatsSnapshot, engine.getStatsSnapshot)
+}
+
+/**
+ * Subscribe to source and lifecycle changes (open sources, acquisition
+ * errors, compositor readiness).
+ */
+export function useEngineMedia(engine: Engine): EngineMediaSnapshot {
+  return useSyncExternalStore(engine.subscribeMedia, engine.getMediaSnapshot, engine.getMediaSnapshot)
 }
 
 /** Smoothly step the fade-to-black level toward its target. */
@@ -721,7 +883,6 @@ function buildOverlayLayers(state: ProjectState, now: number = performance.now()
   return layers
 }
 
-let thumbRoundRobinIdx = 0
 let thumbFrameCount = 0
 
 /** Canvases that already hold a valid frame; used to avoid flashing back to black. */
@@ -931,24 +1092,9 @@ function drawSingleThumbnail2D(
 function drawThumbnails2D(
   inputs: InputDefinition[],
   contexts: Map<string, CanvasRenderingContext2D>,
-  registry: SourceRegistry,
-  isSettingsPreviewActive: boolean
+  registry: SourceRegistry
 ): void {
   thumbFrameCount++
-
-  // When input settings preview is active, round-robin thumbnails so settings preview runs at locked 60 FPS
-  if (isSettingsPreviewActive && inputs.length > 2) {
-    const count = inputs.length
-    for (let i = 0; i < 2; i++) {
-      thumbRoundRobinIdx = (thumbRoundRobinIdx + 1) % count
-      const input = inputs[thumbRoundRobinIdx]
-      if (input) {
-        const ctx = contexts.get(input.id)
-        if (ctx) drawSingleThumbnail2D(input, ctx, registry, inputs)
-      }
-    }
-    return
-  }
 
   // Smooth cadence (5-10 FPS per tile thumbnail) distributing redraws evenly across frames.
   // This frees up significant CPU/GPU decoding headroom on low-end PCs while keeping live tile monitors responsive.

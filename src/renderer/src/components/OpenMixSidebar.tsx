@@ -1,163 +1,272 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
+import type { ProjectState } from '@shared/types'
+import type { Action } from '../state/reducer'
 import {
-  IconSettings,
-  IconHelp,
+  getFavorites,
+  removeFavorite,
+  subscribeFavorites,
+  type FavoriteItem
+} from '../state/favorites'
+import {
+  IconCamera,
+  IconVideo,
   IconVolumeMax,
+  IconImage,
+  IconMonitor,
   IconType,
-  IconFolder,
-  IconPlay,
-  IconGrid
+  IconRadio,
+  IconSignal,
+  IconBook,
+  IconHelp,
+  IconSettings,
+  IconPlus,
+  IconClose,
+  IconSliders,
+  IconPlay
 } from './icons/UntitledIcons'
 
-export type SidebarNavId =
-  | 'studio'
-  | 'inputs'
-  | 'audio'
-  | 'graphics'
-  | 'media'
-  | 'playlists'
-  | 'settings'
-  | 'help'
-
 export interface OpenMixSidebarProps {
-  activeTab?: SidebarNavId
-  onSelectTab: (tab: SidebarNavId) => void
-  onOpenAddInput: () => void
+  state: ProjectState
+  dispatch: React.Dispatch<Action>
+  width?: number
+  visible?: boolean
+  onToggleVisible?: () => void
+  onOpenAddInput: (category?: string) => void
+  onOpenInputSettings: (inputId: string) => void
   onOpenAudioMixer: () => void
   onOpenGraphics: () => void
   onOpenMedia: () => void
   onOpenPlaylists: () => void
-  onOpenSettings: () => void
+  onOpenSettings: (tab?: string) => void
   onOpenHelp: () => void
 }
 
+function getCategoryIcon(catId: string, size = 18): React.JSX.Element {
+  switch (catId) {
+    case 'camera':
+      return <IconCamera size={size} />
+    case 'video':
+      return <IconVideo size={size} />
+    case 'audio':
+    case 'audio-file':
+      return <IconVolumeMax size={size} />
+    case 'image':
+    case 'photos':
+      return <IconImage size={size} />
+    case 'ndi-desktop':
+    case 'screen':
+      return <IconMonitor size={size} />
+    case 'title':
+    case 'titles':
+      return <IconType size={size} />
+    case 'scripture':
+    case 'bible':
+      return <IconBook size={size} />
+    case 'stream':
+      return <IconSignal size={size} />
+    case 'call':
+      return <IconRadio size={size} />
+    case 'playlist':
+      return <IconPlay size={size} />
+    default:
+      return <IconCamera size={size} />
+  }
+}
+
+function getInputKindIcon(kind: string, size = 18): React.JSX.Element {
+  switch (kind) {
+    case 'camera':
+      return <IconCamera size={size} />
+    case 'file':
+    case 'video':
+      return <IconVideo size={size} />
+    case 'audio':
+      return <IconVolumeMax size={size} />
+    case 'image':
+    case 'photos':
+      return <IconImage size={size} />
+    case 'screen':
+    case 'ndi':
+      return <IconMonitor size={size} />
+    case 'title':
+      return <IconType size={size} />
+    case 'colour':
+      return <IconSliders size={size} />
+    default:
+      return <IconVideo size={size} />
+  }
+}
+
 export function OpenMixSidebar({
-  activeTab = 'studio',
-  onSelectTab,
+  state,
+  dispatch,
+  width = 68,
+  visible = true,
+  onToggleVisible,
   onOpenAddInput,
+  onOpenInputSettings,
   onOpenAudioMixer,
   onOpenGraphics,
-  onOpenMedia,
   onOpenPlaylists,
   onOpenSettings,
   onOpenHelp
-}: OpenMixSidebarProps): React.JSX.Element {
-  const handleClick = (id: SidebarNavId): void => {
-    onSelectTab(id)
-    if (id === 'inputs') onOpenAddInput()
-    else if (id === 'audio') onOpenAudioMixer()
-    else if (id === 'graphics') onOpenGraphics()
-    else if (id === 'media') onOpenMedia()
-    else if (id === 'playlists') onOpenPlaylists()
-    else if (id === 'settings') onOpenSettings()
-    else if (id === 'help') onOpenHelp()
+}: OpenMixSidebarProps): React.JSX.Element | null {
+  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => getFavorites())
+
+  useEffect(() => {
+    return subscribeFavorites((updated) => {
+      setFavorites([...updated])
+    })
+  }, [])
+
+  if (!visible) return null
+
+  const isWide = width >= 120
+
+  const handleFavoriteClick = (fav: FavoriteItem): void => {
+    if (fav.type === 'input-type') {
+      onOpenAddInput(fav.refId)
+    } else if (fav.type === 'project-input') {
+      const exists = state.inputs.find((i) => i.id === fav.refId)
+      if (exists) {
+        dispatch({ type: 'layer/sendToPreview', inputId: exists.id })
+      } else {
+        // If input no longer exists, offer to remove or open settings
+        removeFavorite(fav.id)
+      }
+    } else if (fav.type === 'setting') {
+      if (fav.refId === 'audio') onOpenAudioMixer()
+      else if (fav.refId === 'graphics') onOpenGraphics()
+      else if (fav.refId === 'playlists') onOpenPlaylists()
+      else onOpenSettings(fav.refId)
+    }
   }
 
+  const pgmScene = state.scenes.find((s) => s.id === state.switcher.programSceneId)
+  const pvwScene = state.scenes.find((s) => s.id === state.switcher.previewSceneId)
+
   return (
-    <aside className="om-vertical-sidebar" aria-label="Main Navigation">
-      <div className="om-sidebar-top">
-        {/* Studio / Home Tab */}
-        <button
-          type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'studio' ? 'is-active' : ''}`}
-          onClick={() => handleClick('studio')}
-          title="Studio Production View"
-        >
-          <div className="om-sidebar-icon">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-              <polyline points="9 22 9 12 15 12 15 22" />
-            </svg>
-          </div>
-          <span className="om-sidebar-label">Studio</span>
-        </button>
+    <aside
+      className={`om-vertical-sidebar ${isWide ? 'is-wide' : 'is-compact'}`}
+      style={{ width: `${width}px`, flex: `0 0 ${width}px` }}
+      aria-label="Customizable Favorites & Navigation"
+    >
+      {/* Top Header / Hide Toggle */}
+      <div className="om-sidebar-header">
+        <span className="om-sidebar-header-title">{isWide ? 'FAVORITES' : 'FAV'}</span>
+        {onToggleVisible && (
+          <button
+            type="button"
+            className="om-sidebar-toggle-btn"
+            onClick={onToggleVisible}
+            title="Hide Left Panel (Press to collapse)"
+            aria-label="Hide Left Panel"
+          >
+            «
+          </button>
+        )}
+      </div>
 
-        {/* Inputs Tab */}
-        <button
-          type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'inputs' ? 'is-active' : ''}`}
-          onClick={() => handleClick('inputs')}
-          title="Add and Manage Video & Audio Inputs"
-        >
-          <div className="om-sidebar-icon">
-            <IconGrid size={18} />
+      {/* Customizable Favorites List */}
+      <div className="om-sidebar-favorites-list">
+        {favorites.length === 0 ? (
+          <div className="om-sidebar-empty-hint">
+            <span>Click ⭐ in Add Input to pin your favorite items here</span>
           </div>
-          <span className="om-sidebar-label">Inputs</span>
-        </button>
+        ) : (
+          favorites.map((fav) => {
+            let label = fav.title
+            let icon: React.JSX.Element = <IconCamera size={18} />
+            let isProgram = false
+            let isPreview = false
+            let badgeText = fav.badge
 
-        {/* Audio Tab */}
-        <button
-          type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'audio' ? 'is-active' : ''}`}
-          onClick={() => handleClick('audio')}
-          title="Audio Mixer & DSP Matrix"
-        >
-          <div className="om-sidebar-icon">
-            <IconVolumeMax size={18} />
-          </div>
-          <span className="om-sidebar-label">Audio</span>
-        </button>
+            if (fav.type === 'input-type') {
+              icon = getCategoryIcon(fav.refId, isWide ? 16 : 18)
+            } else if (fav.type === 'project-input') {
+              const inp = state.inputs.find((i) => i.id === fav.refId)
+              if (inp) {
+                label = inp.name
+                icon = getInputKindIcon(inp.kind, isWide ? 16 : 18)
+                isProgram = Boolean(pgmScene?.layers.some((l) => l.inputId === inp.id && l.visible))
+                isPreview = Boolean(pvwScene?.layers.some((l) => l.inputId === inp.id && l.visible))
+                badgeText = inp.kind.toUpperCase()
+              }
+            } else if (fav.type === 'setting') {
+              if (fav.refId === 'audio') icon = <IconVolumeMax size={isWide ? 16 : 18} />
+              else if (fav.refId === 'graphics') icon = <IconType size={isWide ? 16 : 18} />
+              else if (fav.refId === 'playlists') icon = <IconPlay size={isWide ? 16 : 18} />
+              else icon = <IconSettings size={isWide ? 16 : 18} />
+            }
 
-        {/* Graphics Tab */}
-        <button
-          type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'graphics' ? 'is-active' : ''}`}
-          onClick={() => handleClick('graphics')}
-          title="Graphics, Animated Titles & Overlays"
-        >
-          <div className="om-sidebar-icon">
-            <IconType size={18} />
-          </div>
-          <span className="om-sidebar-label">Graphics</span>
-        </button>
+            return (
+              <div
+                key={fav.id}
+                className={`om-sidebar-fav-item ${isProgram ? 'is-program' : isPreview ? 'is-preview' : ''}`}
+                title={
+                  fav.type === 'project-input'
+                    ? `${label} (Click: Send to Preview, Double-click: Settings)`
+                    : fav.type === 'input-type'
+                    ? `Open Add Input: ${label}`
+                    : `Open ${label}`
+                }
+              >
+                <button
+                  type="button"
+                  className="om-sidebar-fav-btn"
+                  onClick={() => handleFavoriteClick(fav)}
+                  onDoubleClick={() => {
+                    if (fav.type === 'project-input') onOpenInputSettings(fav.refId)
+                  }}
+                >
+                  <div className="om-sidebar-icon">
+                    {icon}
+                    {isProgram && <span className="om-tally-dot is-program" />}
+                    {isPreview && !isProgram && <span className="om-tally-dot is-preview" />}
+                  </div>
+                  <span className="om-sidebar-label" title={label}>
+                    {label}
+                  </span>
+                  {isWide && badgeText && <span className="om-sidebar-badge">{badgeText}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="om-sidebar-remove-fav-btn"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    removeFavorite(fav.id)
+                  }}
+                  title="Remove from favorites"
+                  aria-label="Remove favorite"
+                >
+                  <IconClose size={10} />
+                </button>
+              </div>
+            )
+          })
+        )}
 
-        {/* Media Tab */}
+        {/* Quick Add Favorite Shortcut */}
         <button
           type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'media' ? 'is-active' : ''}`}
-          onClick={() => handleClick('media')}
-          title="Local Media Clips & Assets"
+          className="om-sidebar-add-fav-action"
+          onClick={() => onOpenAddInput()}
+          title="Add Inputs / Add to Favorites (Click ⭐ to pin to sidebar)"
         >
           <div className="om-sidebar-icon">
-            <IconFolder size={18} />
+            <IconPlus size={16} />
           </div>
-          <span className="om-sidebar-label">Media</span>
-        </button>
-
-        {/* Playlists Tab */}
-        <button
-          type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'playlists' ? 'is-active' : ''}`}
-          onClick={() => handleClick('playlists')}
-          title="Automated Playlists & Rundown"
-        >
-          <div className="om-sidebar-icon">
-            <IconPlay size={18} />
-          </div>
-          <span className="om-sidebar-label">Playlists</span>
-        </button>
-
-        {/* Settings Tab */}
-        <button
-          type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'settings' ? 'is-active' : ''}`}
-          onClick={() => handleClick('settings')}
-          title="System & Output Settings"
-        >
-          <div className="om-sidebar-icon">
-            <IconSettings size={18} />
-          </div>
-          <span className="om-sidebar-label">Settings</span>
+          {isWide && <span className="om-sidebar-label">Add Inputs…</span>}
         </button>
       </div>
 
+      {/* Fixed Bottom Section: ONLY HELP IS FIXED AS REQUESTED */}
       <div className="om-sidebar-bottom">
-        {/* Help Button */}
         <button
           type="button"
-          className={`om-sidebar-nav-btn ${activeTab === 'help' ? 'is-active' : ''}`}
-          onClick={() => handleClick('help')}
-          title="Keyboard Shortcuts & Broadcast Help"
+          className="om-sidebar-nav-btn om-sidebar-nav-btn--help"
+          onClick={onOpenHelp}
+          title="Keyboard Shortcuts & Broadcast Help (F1)"
         >
           <div className="om-sidebar-icon">
             <IconHelp size={18} />

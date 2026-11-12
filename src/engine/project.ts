@@ -11,6 +11,7 @@ import {
   NO_CROP,
   OVERLAY_CHANNELS,
   overlayDefaultRect,
+  defaultStreamChannels,
   type CustomCategoryDef,
   type InputDefinition,
   type InputKind,
@@ -19,7 +20,11 @@ import {
   type OverlayChannel,
   type ProjectState,
   type Rect,
-  type Scene
+  type Scene,
+  type StreamChannelConfig,
+  type StreamOverlayMode,
+  type StreamProfile,
+  type TitleTemplate
 } from '@shared/types'
 import { DEFAULT_CATEGORIES } from '@shared/categories'
 import { createChannel, createAudioState } from './audio'
@@ -48,6 +53,19 @@ export function createInput(
 export function createProject(): ProjectState {
   const first = createScene('Scene 1')
   const second = createScene('Scene 2')
+  const stream: ProjectState['stream'] = {
+    url: 'rtmp://localhost:1935/live',
+    streamKey: 'openmix',
+    videoBitrate: 6000,
+    audioBitrate: 160,
+    encoderPreset: 'veryfast',
+    videoCodec: null,
+    keyframeIntervalSec: 2,
+    audioCodec: 'aac',
+    audioSampleRate: 48000,
+    overlayMode: 'with_overlays',
+    useHardwareEncoder: true
+  }
   return {
     version: PROJECT_VERSION,
     output: { ...DEFAULT_OUTPUT },
@@ -74,14 +92,9 @@ export function createProject(): ProjectState {
       autoOffSeconds: 0
     })),
     audio: createAudioState(),
-    stream: {
-      url: 'rtmp://localhost:1935/live',
-      streamKey: 'openmix',
-      videoBitrate: 6000,
-      audioBitrate: 160,
-      encoderPreset: 'veryfast',
-      videoCodec: null
-    },
+    stream,
+    streams: defaultStreamChannels(stream),
+    streamProfiles: [],
     record: {
       outputPath: '',
       format: 'mp4',
@@ -106,6 +119,111 @@ function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
+function asOptionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+const STREAM_OVERLAY_MODES: StreamOverlayMode[] = ['with_overlays', 'no_overlays', 'both']
+
+function asOverlayMode(value: unknown, fallback: StreamOverlayMode): StreamOverlayMode {
+  return STREAM_OVERLAY_MODES.includes(value as StreamOverlayMode)
+    ? (value as StreamOverlayMode)
+    : fallback
+}
+
+/** Fill fields added after a project was written; keep operator values. */
+function normaliseStreamSettings(raw: Record<string, unknown>, fallback: ProjectState['stream']): ProjectState['stream'] {
+  return {
+    url: typeof raw.url === 'string' ? raw.url : fallback.url,
+    streamKey: typeof raw.streamKey === 'string' ? raw.streamKey : fallback.streamKey,
+    videoBitrate: Math.max(100, asNumber(raw.videoBitrate, fallback.videoBitrate)),
+    audioBitrate: Math.max(32, asNumber(raw.audioBitrate, fallback.audioBitrate)),
+    encoderPreset: typeof raw.encoderPreset === 'string' ? raw.encoderPreset : fallback.encoderPreset,
+    videoCodec: typeof raw.videoCodec === 'string' || raw.videoCodec === null ? (raw.videoCodec as string | null) : fallback.videoCodec,
+    width: asOptionalNumber(raw.width),
+    height: asOptionalNumber(raw.height),
+    fps: asOptionalNumber(raw.fps),
+    keyframeIntervalSec: asOptionalNumber(raw.keyframeIntervalSec) ?? fallback.keyframeIntervalSec,
+    audioCodec: typeof raw.audioCodec === 'string' ? raw.audioCodec : fallback.audioCodec,
+    audioSampleRate: asOptionalNumber(raw.audioSampleRate) ?? fallback.audioSampleRate,
+    overlayMode: asOverlayMode(raw.overlayMode, fallback.overlayMode ?? 'with_overlays'),
+    useHardwareEncoder: typeof raw.useHardwareEncoder === 'boolean' ? raw.useHardwareEncoder : (fallback.useHardwareEncoder ?? true)
+  }
+}
+
+function normaliseStreamChannel(raw: unknown, fallback: StreamChannelConfig): StreamChannelConfig {
+  if (!isObject(raw)) return fallback
+  const merged: StreamChannelConfig = {
+    ...fallback,
+    ...raw,
+    id: asNumber(raw.id, fallback.id),
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : fallback.name,
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : fallback.enabled,
+    url: typeof raw.url === 'string' ? raw.url : fallback.url,
+    streamKey: typeof raw.streamKey === 'string' ? raw.streamKey : fallback.streamKey,
+    videoBitrate: Math.max(100, asNumber(raw.videoBitrate, fallback.videoBitrate)),
+    audioBitrate: Math.max(32, asNumber(raw.audioBitrate, fallback.audioBitrate)),
+    encoderPreset: typeof raw.encoderPreset === 'string' ? raw.encoderPreset : fallback.encoderPreset,
+    videoCodec:
+      typeof raw.videoCodec === 'string' || raw.videoCodec === null
+        ? (raw.videoCodec as string | null)
+        : fallback.videoCodec,
+    width: asOptionalNumber(raw.width),
+    height: asOptionalNumber(raw.height),
+    fps: asOptionalNumber(raw.fps),
+    keyframeIntervalSec: asOptionalNumber(raw.keyframeIntervalSec) ?? fallback.keyframeIntervalSec,
+    audioCodec: typeof raw.audioCodec === 'string' ? raw.audioCodec : fallback.audioCodec,
+    audioSampleRate: asOptionalNumber(raw.audioSampleRate) ?? fallback.audioSampleRate,
+    destination: typeof raw.destination === 'string' ? raw.destination : fallback.destination,
+    qualityPreset: typeof raw.qualityPreset === 'string' ? raw.qualityPreset : fallback.qualityPreset,
+    useHardwareEncoder:
+      typeof raw.useHardwareEncoder === 'boolean' ? raw.useHardwareEncoder : (fallback.useHardwareEncoder ?? true),
+    profile: typeof raw.profile === 'string' ? raw.profile : fallback.profile,
+    overlayMode: asOverlayMode(raw.overlayMode, fallback.overlayMode ?? 'with_overlays')
+  }
+  return merged
+}
+
+/**
+ * Restore the five destination slots. A stored project that saved channels
+ * keeps them; one that pre-dates multi-channel streaming gets the defaults
+ * seeded from the legacy single-channel settings so nothing the operator
+ * typed into the old Stream URL box is lost.
+ */
+function normaliseStreamChannels(raw: unknown, fallbackStream: ProjectState['stream']): StreamChannelConfig[] {
+  const defaults = defaultStreamChannels(fallbackStream)
+  if (!Array.isArray(raw)) return defaults
+  const byId = new Map<number, unknown>()
+  for (const entry of raw) {
+    if (isObject(entry) && typeof entry.id === 'number') byId.set(entry.id, entry)
+  }
+  const channels = defaults.map((base) => normaliseStreamChannel(byId.get(base.id), base))
+  // Extra channels (if a future version adds more) are kept so nothing is silently dropped.
+  for (const [id, entry] of byId) {
+    if (channels.some((c) => c.id === id)) continue
+    channels.push(normaliseStreamChannel(entry, { ...defaults[defaults.length - 1]!, id }))
+  }
+  return channels
+}
+
+function normaliseStreamProfiles(raw: unknown): StreamProfile[] {
+  if (!Array.isArray(raw)) return []
+  const profiles: StreamProfile[] = []
+  for (const entry of raw) {
+    if (!isObject(entry) || typeof entry.name !== 'string' || !entry.name.trim()) continue
+    const channels = Array.isArray(entry.channels)
+      ? entry.channels
+          .filter(
+            (c: unknown): c is StreamChannelConfig =>
+              isObject(c) && typeof (c as Record<string, unknown>).id === 'number'
+          )
+          .map((c: StreamChannelConfig) => ({ ...c }))
+      : []
+    profiles.push({ name: entry.name, channels })
+  }
+  return profiles
+}
+
 /**
  * Repair a loaded project rather than rejecting it. A preset that has lost a
  * scene should still open: we rebuild the minimum needed to keep operating and
@@ -119,6 +237,9 @@ export function normaliseProject(raw: unknown): { project: ProjectState; repairs
   }
 
   const output = isObject(raw.output) ? raw.output : {}
+  const stream = isObject(raw.stream)
+    ? normaliseStreamSettings(raw.stream, fallback.stream)
+    : fallback.stream
   const project: ProjectState = {
     version: asNumber(raw.version, PROJECT_VERSION),
     output: {
@@ -154,18 +275,39 @@ export function normaliseProject(raw: unknown): { project: ProjectState; repairs
           masterMuted: raw.audio.masterMuted === true
         }
       : fallback.audio,
-    stream: isObject(raw.stream)
-      ? { ...fallback.stream, ...(raw.stream as object) }
-      : fallback.stream,
+    stream,
+    streams: normaliseStreamChannels(raw.streams, stream),
+    streamProfiles: normaliseStreamProfiles(raw.streamProfiles),
     record: isObject(raw.record)
       ? { ...fallback.record, ...(raw.record as object) }
       : fallback.record,
+    record2: isObject(raw.record2)
+      ? { ...fallback.record, ...(raw.record2 as object) }
+      : undefined,
+    fullscreen: isObject(raw.fullscreen)
+      ? {
+          enabled: raw.fullscreen.enabled === true,
+          displayId:
+            typeof raw.fullscreen.displayId === 'number' ? raw.fullscreen.displayId : null,
+          source: (
+            typeof raw.fullscreen.source === 'string' && raw.fullscreen.source
+              ? raw.fullscreen.source
+              : 'program'
+          ) as NonNullable<ProjectState['fullscreen']>['source']
+        }
+      : undefined,
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : undefined,
     safeAreas: raw.safeAreas === true,
     locked: raw.locked === true,
     customCategories: Array.isArray(raw.customCategories)
       ? (raw.customCategories as CustomCategoryDef[]).filter(
           (c): c is CustomCategoryDef =>
             isObject(c) && typeof c.id === 'string' && typeof c.label === 'string'
+        )
+      : undefined,
+    customTitleTemplates: Array.isArray(raw.customTitleTemplates)
+      ? (raw.customTitleTemplates as TitleTemplate[]).filter(
+          (t): t is TitleTemplate => isObject(t) && typeof t.id === 'string'
         )
       : undefined
   }

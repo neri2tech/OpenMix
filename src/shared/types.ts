@@ -436,6 +436,22 @@ export interface InputSource {
     autoDetectSpeech?: boolean
     confidenceThreshold?: number
     theme?: 'sanctuary' | 'modern-dark' | 'broadcast-blue' | 'warm-gold'
+    /** Extended Bible presentation styling, persisted with the input. */
+    backgroundPreset?: 'nebula' | 'midnight' | 'emerald' | 'warm-paper' | 'royal'
+    backgroundImagePath?: string
+    backgroundColor?: string
+    accentColor?: string
+    textColor?: string
+    fontFamily?: string
+    fontWeight?: number
+    fontSize?: number
+    showReference?: boolean
+    showTranslation?: boolean
+    lowerThirdStyle?: 'scripture-card' | 'broadcast-bar' | 'pill' | 'minimal' | 'split-accent'
+    templateId?: string
+    splitInputId?: InputId
+    splitInputRect?: Rect
+    splitInputCrop?: CropEdges
   }
   /** Live Song Lyrics & Worship Hymn presentation */
   song?: {
@@ -793,6 +809,20 @@ export interface AudioCompressorState {
   ratio: number // 1 to 20
 }
 
+export interface AudioNoiseGateState {
+  enabled: boolean
+  threshold: number
+  reduction: number
+}
+
+export interface AudioPluginState {
+  id: string
+  name: string
+  kind: 'voice-clean' | 'noise-gate' | 'custom'
+  enabled: boolean
+  path?: string
+}
+
 export interface AudioChannelState {
   inputId: InputId
   /** 0..2, where 1 is unity gain. */
@@ -819,6 +849,10 @@ export interface AudioChannelState {
   eq?: AudioEqState
   /** Dynamics compressor */
   compressor?: AudioCompressorState
+  /** Low-latency built-in noise suppression / voice cleanup. */
+  noiseGate?: AudioNoiseGateState
+  /** Safe plugin slots; custom paths are metadata until a sandboxed host is available. */
+  plugins?: AudioPluginState[]
 }
 
 export interface AudioState {
@@ -885,6 +919,10 @@ export interface StreamSettings {
   audioCodec?: string
   /** Audio sample rate in Hz (default 48000). */
   audioSampleRate?: number
+  /** Which Program picture is encoded (default: with overlays). */
+  overlayMode?: StreamOverlayMode
+  /** Whether hardware acceleration (NVENC, QSV, AMF) is preferred. */
+  useHardwareEncoder?: boolean
 }
 
 export interface StreamChannelConfig {
@@ -911,6 +949,8 @@ export interface StreamChannelConfig {
   useHardwareEncoder?: boolean
   /** Video profile (e.g. 'baseline', 'main', 'high') */
   profile?: string
+  /** Which Program picture this destination encodes (default: inherit from stream.overlayMode). */
+  overlayMode?: StreamOverlayMode
 }
 
 export type RecordFormat = 'mp4' | 'mkv' | 'mov' | 'ts' | 'avi' | 'webm' | 'wmv'
@@ -924,6 +964,24 @@ export type StreamEncoderPreset = 'ultrafast' | 'superfast' | 'veryfast' | 'fast
 export type RecordAudioCodec = 'aac' | 'pcm_s16le' | 'pcm_s24le' | 'opus' | 'mp3'
 
 export type StreamAudioCodec = 'aac' | 'opus' | 'mp3'
+
+/**
+ * Which Program picture the streamer encodes.
+ *
+ * `with_overlays` is the broadcast default: lower thirds, scoreboards and
+ * other overlay channels are already composited onto the Program canvas, so
+ * the stream matches what the operator sees on air. `no_overlays` takes the
+ * clean Program feed (titles off) for a parallel archive or a second
+ * destination. `both` is a convenience for a global default; individual
+ * channels may still override.
+ */
+export type StreamOverlayMode = 'with_overlays' | 'no_overlays' | 'both'
+
+/** A named snapshot of the five streaming destinations. */
+export interface StreamProfile {
+  name: string
+  channels: StreamChannelConfig[]
+}
 
 export type RecordOverlayMode = 'with_overlays' | 'no_overlays' | 'both'
 
@@ -1016,6 +1074,8 @@ export interface ProjectState {
   audio: AudioState
   stream: StreamSettings
   streams?: StreamChannelConfig[]
+  /** Operator-saved streaming profiles (named snapshots of the five channels). */
+  streamProfiles?: StreamProfile[]
   record: RecordSettings
   record2?: RecordSettings
   fullscreen?: FullscreenSettings
@@ -1102,6 +1162,20 @@ export interface PresetInfo {
 }
 
 export function defaultStreamChannels(base?: StreamSettings): StreamChannelConfig[] {
+  const preset = (overlay: StreamOverlayMode = 'with_overlays'): Pick<
+    StreamChannelConfig,
+    'encoderPreset' | 'videoCodec' | 'keyframeIntervalSec' | 'audioCodec' | 'audioSampleRate' | 'useHardwareEncoder' | 'profile' | 'overlayMode'
+  > => ({
+    encoderPreset: base?.encoderPreset ?? 'veryfast',
+    videoCodec: base?.videoCodec ?? null,
+    keyframeIntervalSec: base?.keyframeIntervalSec ?? 2,
+    audioCodec: base?.audioCodec ?? 'aac',
+    audioSampleRate: base?.audioSampleRate ?? 48000,
+    useHardwareEncoder: base?.useHardwareEncoder ?? true,
+    profile: 'main',
+    overlayMode: overlay
+  })
+
   return [
     {
       id: 1,
@@ -1111,8 +1185,12 @@ export function defaultStreamChannels(base?: StreamSettings): StreamChannelConfi
       streamKey: base?.streamKey ?? '',
       videoBitrate: base?.videoBitrate ?? 4500,
       audioBitrate: base?.audioBitrate ?? 160,
-      encoderPreset: base?.encoderPreset ?? 'veryfast',
-      videoCodec: base?.videoCodec ?? null
+      width: base?.width,
+      height: base?.height,
+      fps: base?.fps,
+      destination: base?.url ? undefined : 'Custom RTMP Server',
+      qualityPreset: 'custom',
+      ...preset()
     },
     {
       id: 2,
@@ -1122,8 +1200,11 @@ export function defaultStreamChannels(base?: StreamSettings): StreamChannelConfi
       streamKey: '',
       videoBitrate: 4000,
       audioBitrate: 128,
-      encoderPreset: 'veryfast',
-      videoCodec: null
+      width: 1280,
+      height: 720,
+      destination: 'Facebook',
+      qualityPreset: 'fb_720p_2500k',
+      ...preset()
     },
     {
       id: 3,
@@ -1133,8 +1214,11 @@ export function defaultStreamChannels(base?: StreamSettings): StreamChannelConfi
       streamKey: '',
       videoBitrate: 6000,
       audioBitrate: 160,
-      encoderPreset: 'veryfast',
-      videoCodec: null
+      width: 1920,
+      height: 1080,
+      destination: 'Twitch',
+      qualityPreset: '1080p_6000k_128',
+      ...preset()
     },
     {
       id: 4,
@@ -1144,8 +1228,9 @@ export function defaultStreamChannels(base?: StreamSettings): StreamChannelConfi
       streamKey: '',
       videoBitrate: 4500,
       audioBitrate: 160,
-      encoderPreset: 'veryfast',
-      videoCodec: null
+      destination: 'Restream',
+      qualityPreset: 'custom',
+      ...preset()
     },
     {
       id: 5,
@@ -1155,8 +1240,9 @@ export function defaultStreamChannels(base?: StreamSettings): StreamChannelConfi
       streamKey: '',
       videoBitrate: 4500,
       audioBitrate: 160,
-      encoderPreset: 'veryfast',
-      videoCodec: null
+      destination: 'Vimeo',
+      qualityPreset: 'custom',
+      ...preset()
     }
   ]
 }

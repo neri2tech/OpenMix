@@ -1331,6 +1331,13 @@ export interface StreamFailure {
 
 const STREAM_FAILURE_PATTERNS: Array<{ test: RegExp; failure: StreamFailure }> = [
   {
+    test: /Invalid data found when processing input|Error opening input file pipe:0|stdin error: write EOF/i,
+    failure: {
+      title: 'The encoder received a stale frame stream',
+      hint: 'The feed reached ffmpeg in the middle of a recording instead of from its start. Stop the stream fully and start it again; the program output is unaffected.'
+    }
+  },
+  {
     test: /Connection refused/i,
     failure: { title: 'Ingest server refused the connection', hint: 'Check the RTMP/SRT URL and that the server is running and reachable from this machine.' }
   },

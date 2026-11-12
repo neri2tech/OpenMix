@@ -438,7 +438,7 @@ export function VMixTopBar({
               onClick={handleUndo}
               disabled={!canUndo}
               title={canUndo ? 'Undo: Restore closed input (Ctrl+Z)' : 'Undo (No closed inputs to restore)'}
-              style={{ opacity: canUndo ? 1 : 0.45, cursor: canUndo ? 'pointer' : 'default' }}
+              style={{ opacity: canUndo ? 1 : 0.5, cursor: canUndo ? 'pointer' : 'default' }}
             >
               <IconUndo size={11} style={{ marginRight: 3 }} /> Undo
             </button>
@@ -455,9 +455,9 @@ export function VMixTopBar({
                   : 'Padlock OPEN — click to lock inputs and prevent accidental changes.'
               }
               style={{
-                color: state.locked ? '#f59e0b' : '#cbd5e1',
-                borderColor: state.locked ? '#f59e0b' : 'transparent',
-                background: state.locked ? 'rgba(245, 158, 11, 0.12)' : 'transparent'
+                color: state.locked ? '#f59e0b' : undefined,
+                borderColor: state.locked ? '#f59e0b' : undefined,
+                background: state.locked ? 'rgba(245, 158, 11, 0.15)' : undefined
               }}
             >
               {state.locked ? (
@@ -537,8 +537,8 @@ export function VMixTopBar({
                     padding: '6px 10px',
                     fontSize: 10,
                     fontWeight: 700,
-                    color: '#94a3b8',
-                    borderBottom: '1px solid #283241'
+                    color: 'var(--om-text-secondary, #64748b)',
+                    borderBottom: '1px solid var(--om-border, #334155)'
                   }}
                 >
                   EXTERNAL SCREEN / PROJECTOR
@@ -548,7 +548,7 @@ export function VMixTopBar({
                   onClick={handleToggleFullscreen}
                   style={{
                     fontWeight: 600,
-                    color: isFullscreenActive ? '#22c55e' : '#f8fafc',
+                    color: isFullscreenActive ? '#22c55e' : 'var(--om-text, inherit)',
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center'
@@ -560,8 +560,8 @@ export function VMixTopBar({
                       fontSize: 10,
                       padding: '1px 6px',
                       borderRadius: 3,
-                      backgroundColor: isFullscreenActive ? '#15803d' : '#334155',
-                      color: '#ffffff'
+                      backgroundColor: isFullscreenActive ? '#15803d' : 'var(--om-surface, #334155)',
+                      color: isFullscreenActive ? '#ffffff' : 'var(--om-text, #ffffff)'
                     }}
                   >
                     {isFullscreenActive ? 'ON' : 'OFF'}
@@ -573,9 +573,9 @@ export function VMixTopBar({
                     padding: '4px 10px',
                     fontSize: 10,
                     fontWeight: 700,
-                    color: '#64748b',
-                    borderTop: '1px solid #283241',
-                    borderBottom: '1px solid #283241',
+                    color: 'var(--om-text-secondary, #64748b)',
+                    borderTop: '1px solid var(--om-border, #334155)',
+                    borderBottom: '1px solid var(--om-border, #334155)',
                     marginTop: 2
                   }}
                 >
@@ -641,9 +641,9 @@ export function VMixTopBar({
                         padding: '4px 10px',
                         fontSize: 10,
                         fontWeight: 700,
-                        color: '#64748b',
-                        borderTop: '1px solid #283241',
-                        borderBottom: '1px solid #283241',
+                        color: 'var(--om-text-secondary, #64748b)',
+                        borderTop: '1px solid var(--om-border, #334155)',
+                        borderBottom: '1px solid var(--om-border, #334155)',
                         marginTop: 2
                       }}
                     >
@@ -659,7 +659,7 @@ export function VMixTopBar({
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',
-                            color: isSel ? '#38bdf8' : 'inherit',
+                            color: isSel ? '#0284c7' : 'inherit',
                             fontWeight: isSel ? 600 : 400
                           }}
                         >
@@ -678,9 +678,9 @@ export function VMixTopBar({
                         padding: '4px 10px',
                         fontSize: 10,
                         fontWeight: 700,
-                        color: '#64748b',
-                        borderTop: '1px solid #283241',
-                        borderBottom: '1px solid #283241',
+                        color: 'var(--om-text-secondary, #64748b)',
+                        borderTop: '1px solid var(--om-border, #334155)',
+                        borderBottom: '1px solid var(--om-border, #334155)',
                         marginTop: 2
                       }}
                     >
@@ -695,7 +695,7 @@ export function VMixTopBar({
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',
-                            color: isSelected ? '#38bdf8' : 'inherit',
+                            color: isSelected ? '#0284c7' : 'inherit',
                             fontWeight: isSelected ? 600 : 400
                           }}
                         >
@@ -707,7 +707,7 @@ export function VMixTopBar({
                   </>
                 )}
 
-                <div style={{ borderTop: '1px solid #283241', marginTop: 2 }}>
+                <div style={{ borderTop: '1px solid var(--om-border, #334155)', marginTop: 2 }}>
                   <button
                     onClick={() => {
                       setFullscreenMenuOpen(false)
@@ -780,17 +780,17 @@ export function VMixTopBar({
           <button
             className="vmix-top-btn"
             onClick={() => onOpenSettings('output')}
-            title="Basic / Layout view"
+            title="Switch between Compact and Advanced workspace layouts"
           >
-            Basic
+            Layout
           </button>
 
           <button
             className="vmix-top-btn"
             onClick={() => onOpenSettings('webcontroller')}
-            title="Web Controller & Remote Mobile Control"
+            title="Connect mobile devices on the same Wi-Fi network"
           >
-            <IconRadio size={11} style={{ marginRight: 4 }} /> Web :8088
+            <IconRadio size={11} style={{ marginRight: 4 }} /> Connect
           </button>
 
           {/* One-icon Light / Dark Theme Toggle */}
