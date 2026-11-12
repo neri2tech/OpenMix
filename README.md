@@ -1,4 +1,5 @@
 # OpenMix
+<img width="1919" height="1015" alt="Screenshot_2026-11-12_21-18-46" src="https://github.com/user-attachments/assets/6b968789-25b4-42e5-80cb-95531189eb66" />
 
 An open-source, multi-platform live video production switcher and broadcast mixer. Built as an open-architecture desktop application powered by Electron, TypeScript, React, WebGL2, and FFmpeg.
 
